@@ -57,3 +57,9 @@ Hardware: Apple M1 (8-core GPU, 16 GB) and a PC with an RTX 3090.
   - write tracking with mprotect costs ~5 us per page,
   - with the numbers from the recomp report, 8000 GPU dispatches dominate (~2.5 us each on M1).
 - **cuda-lab** - working: variants C, D, E, seven matching presets, checksum/reference validation and first RTX 3090 measurements. See [cuda-lab/README.md](cuda-lab/README.md) and `cuda-lab/results/`.
+
+## License
+
+- Code (`common/`, `metal-lab/`, `cuda-lab/`, `tools/`, scripts and Makefiles): [MIT](LICENSE).
+- Documentation and measurement data (`docs/`, `*/results/`, the README files): [CC BY 4.0](LICENSE-CC-BY-4.0). Reuse with attribution, e.g. "data from hmab-lab (link), CC BY 4.0".
+- Quoted third-party text stays with its authors and is not covered by either license: DirectDough's posts in `docs/` and the exported ChatGPT conversation in `docs/wydajnosc-rekompilacji-gier.md`.

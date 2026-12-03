@@ -9,6 +9,7 @@ Shared by every agent working in this repository (Codex reads this file; `CLAUDE
 3. On a hit: do not commit. Remove the value (environment variable or local untracked config instead) and rerun. Never weaken the patterns or bypass the check to get a commit through; a false positive is reported to the user, who decides.
 4. Beyond the patterns, check the diff by eye for personal data: home directories and user names (`/Users/<name>`, `C:\Users\<name>`), machine names, private e-mail addresses, chat or conversation URLs and IDs. Hardware specs and the public GitHub identity are fine.
 5. Commit identity is repo-local: `OhNoItIsYouAgain <statsy77@gmail.com>`. Check `git config user.email` before the first commit on a machine; a wrong address leaves commits unlinked to the GitHub account.
+6. Licensing: code is MIT (`LICENSE`), documentation and results are CC BY 4.0 (`LICENSE-CC-BY-4.0`); see the README section "License". Code from outside the repository goes in only under a license compatible with MIT (MIT, BSD, Apache-2.0, ISC, public domain); GPL code does not, because it would turn the whole harness into GPL. Quoted third-party text keeps its author's rights and is marked as a quote.
 
 ## 2. Makefile is the entry point
 
