@@ -62,14 +62,24 @@ HMAB_FN hmab_u32 hmab_slot(hmab_u32 frame, hmab_u32 round, hmab_u32 i, hmab_u32 
     return hmab_hash(seed ^ (i * 0x85EBCA77u)) % slots;
 }
 
+// The (frame, round, component) part of hmab_spawn: constant for a whole round.
+// CPU loops compute it once per round, so their speed does not depend on the
+// compiler hoisting it out of the particle loop (MSVC does not).
+HMAB_FN hmab_u32 hmab_spawn_seed(hmab_u32 frame, hmab_u32 round, hmab_u32 c) {
+    return hmab_hash(frame * 0x9E3779B1u + round * 0x632BE5ABu + c * 0x27D4EB2Fu);
+}
+
+HMAB_FN float hmab_spawn_from_seed(hmab_u32 p, hmab_u32 seed, hmab_u32 c) {
+    if (c == 3u) return 1.0f;
+    if (c == 7u) return 0.0f;
+    float u = hmab_unit(hmab_hash(p ^ seed));
+    return c < 3u ? u : u * (1.0f / 128.0f);
+}
+
 // Component c (0..3 pos, 4..7 vel) of particle p respawned in (frame, round).
 // Depends only on (p, frame, round, c), so duplicate spans write equal values.
 HMAB_FN float hmab_spawn(hmab_u32 p, hmab_u32 frame, hmab_u32 round, hmab_u32 c) {
-    if (c == 3u) return 1.0f;
-    if (c == 7u) return 0.0f;
-    hmab_u32 h = hmab_hash(p ^ hmab_hash(frame * 0x9E3779B1u + round * 0x632BE5ABu + c * 0x27D4EB2Fu));
-    float u = hmab_unit(h);
-    return c < 3u ? u : u * (1.0f / 128.0f);
+    return hmab_spawn_from_seed(p, hmab_spawn_seed(frame, round, c), c);
 }
 
 // CPU decision fed to the next GPU step: an attractor derived from the count of

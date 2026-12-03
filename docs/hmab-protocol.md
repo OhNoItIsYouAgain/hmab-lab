@@ -14,7 +14,7 @@ State: `N` particles of 32 B (`float4 pos`, `float4 vel`), split into slots of `
 
 A frame is `--rounds` rounds. One round:
 
-1. **CPU mutate** - the CPU overwrites `round(dirty * slots)` slots chosen by `hmab_slot(frame, round, i)` with `hmab_spawn` values (write without read; duplicate slots write equal values).
+1. **CPU mutate** - the CPU overwrites `round(dirty * slots)` slots chosen by `hmab_slot(frame, round, i)` with `hmab_spawn` values (write without read; duplicate slots write equal values). CPU code computes the eight per-round seeds once with `hmab_spawn_seed(frame, round, c)` and writes `hmab_spawn_from_seed(p, seed[c], c)`, which is bit-identical to `hmab_spawn` but does not depend on the compiler hoisting the seed out of the particle loop (MSVC does not; `docs/work/findings_0312_2315.md`, `findings_0312_2325.md`). GPU kernels may keep calling `hmab_spawn`.
 2. **CPU readback** - the CPU counts particles with `pos.x > 0` in the prefix `[0, readback * N)`. The result (an integer) is the decision for the GPU.
 3. **GPU integrate** - each particle takes `--work` steps: `v = fma(cen - p, DT, v) * DAMP; p = fma(v, DT, p)`, where `cen = hmab_center(count)`. Split into `--dispatches` dispatches.
 4. **Fence** - the CPU waits for the GPU before the next round (a real dependency in both directions).

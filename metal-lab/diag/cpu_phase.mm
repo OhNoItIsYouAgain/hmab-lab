@@ -48,6 +48,8 @@ static void cpu_init(Particle* st, uint32_t n) {
 }
 
 static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, std::vector<uint32_t>& slots) {
+    uint32_t seed[8];
+    for (uint32_t k = 0; k < 8; ++k) seed[k] = hmab_spawn_seed(f, r, k);
     slots.resize(sh.spans);
     for (uint32_t i = 0; i < sh.spans; ++i) {
         uint32_t slot = hmab_slot(f, r, i, sh.slots);
@@ -56,8 +58,8 @@ static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, st
         for (uint32_t j = 0; j < sh.span_particles; ++j) {
             Particle& q = st[p0 + j];
             for (uint32_t k = 0; k < 4; ++k) {
-                q.pos[k] = hmab_spawn(p0 + j, f, r, k);
-                q.vel[k] = hmab_spawn(p0 + j, f, r, k + 4);
+                q.pos[k] = hmab_spawn_from_seed(p0 + j, seed[k], k);
+                q.vel[k] = hmab_spawn_from_seed(p0 + j, seed[k + 4], k + 4);
             }
         }
     }
