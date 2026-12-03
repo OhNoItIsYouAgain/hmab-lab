@@ -15,7 +15,7 @@ Shared by every agent working in this repository (Codex reads this file; `CLAUDE
 - Building, running, testing and measuring are Makefile targets. Every lab exposes the same names: `all`, `run`, `check`, `sweep`, `sweep-all`, `help`, `clean`. The root `Makefile` forwards them to the lab chosen by `LAB` (default `metal-lab`), e.g. `make check LAB=cuda-lab`.
 - New automation starts as a Makefile target, not as a loose command in a README.
 - Where `make` is not available (plain Windows PowerShell), `cuda-lab/build.ps1 -Action <target>` mirrors the same target names. Keep the two in sync when adding or renaming a target.
-- Lab-specific extras are allowed next to the common names: `diag` (cuda-lab, `STEP=build|cpu|mem|gpu|pattern|sched|all`) runs the diagnostic tools in `cuda-lab/diag/`.
+- Lab-specific extras are allowed next to the common names: `diag` runs the diagnostic tools (cuda-lab: `STEP=build|cpu|mem|gpu|pattern|sched|all`, tools in `cuda-lab/diag/`; metal-lab: `STEP=cpu|all`, builds `cuda-lab/diag/cpu_bench.cpp` with Apple clang).
 
 ## 3. The project runs on macOS and Windows
 
