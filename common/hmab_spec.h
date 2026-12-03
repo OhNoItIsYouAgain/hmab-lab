@@ -1,5 +1,5 @@
 // HMAB workload contract shared by metal-lab (C++ host + Metal shaders) and
-// nvidia-lab (C++ host + CUDA). Every value the CPU or GPU writes is derived
+// cuda-lab (C++ host + CUDA). Every value the CPU or GPU writes is derived
 // from integer hashes through exact float operations, so all variants of one
 // lab must end with a bit-identical state (the checksum invariant).
 #pragma once

@@ -1,4 +1,4 @@
-# HMAB - protocol shared by metal-lab and nvidia-lab
+# HMAB - protocol shared by metal-lab and cuda-lab
 
 Heterogeneous Memory Architecture Benchmark. It does not measure GPU power; it measures the cost of CPU and GPU cooperating over one state - the problem from [wydajnosc-rekompilacji-gier.md](wydajnosc-rekompilacji-gier.md): an Xbox emulator on PC has to keep two copies of memory (RAM and VRAM) and sync them every frame.
 

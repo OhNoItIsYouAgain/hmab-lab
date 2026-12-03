@@ -2,7 +2,7 @@
 
 Status: 2026-12-03. Measured: Apple M1 (8-core GPU, 16 GB) only. Not measured yet: the PC with the RTX 3090.
 
-This file is written to be confronted with nvidia-lab results. Each hypothesis (H1-H8) has the M1 raw numbers with the CSV file and row they come from, a falsifiable prediction for the 3090, and the command that produces the matching 3090 rows. Whoever brings the 3090 data fills in the `3090 result` and `verdict` lines and does not edit the M1 numbers.
+This file is written to be confronted with cuda-lab results. Each hypothesis (H1-H8) has the M1 raw numbers with the CSV file and row they come from, a falsifiable prediction for the 3090, and the command that produces the matching 3090 rows. Whoever brings the 3090 data fills in the `3090 result` and `verdict` lines and does not edit the M1 numbers.
 
 Claim labels: [MEASURED] = read from a CSV listed below, [INFERRED] = follows from measured numbers, [ASSUMPTION] / [UNVERIFIED] = not checked.
 
@@ -28,7 +28,7 @@ Prediction in one line: **the 3090 wins the native regime while the CPU touches 
 | `crossover-20261203-220157.csv` | `crossover` | 48 | 32 MB, 8 rounds, 64 KB spans, dirty x readback grid |
 | `latency-20261203-220001.csv` | `latency` | 6 | 1 and 4 MB, 32 rounds, little data per round |
 
-**3090 side.** Run the same presets in nvidia-lab (`make sweep PRESET=<name> LAB=nvidia-lab`, results in `nvidia-lab/results/`, same schema). The presets are defined in `metal-lab/scripts/hmab.py`; nvidia-lab must use identical argument lists, with variant labels mapped as below.
+**3090 side.** Run the same presets in cuda-lab (`make sweep PRESET=<name> LAB=cuda-lab`, results in `cuda-lab/results/`, same schema). The presets are defined in `metal-lab/scripts/hmab.py`; cuda-lab must use identical argument lists, with variant labels mapped as below.
 
 **Join key** - rows describe the same workload when these columns match: `state_mb, rounds, work, dirty, span, readback, page, dispatches` (+ `upload, download, track` for copy variants).
 
@@ -186,7 +186,7 @@ Falsified if: the 3090 C full beats the M1 A in any row (emulated regime), or th
 
 | # | Step | Cost | Why |
 |---|---|---|---|
-| 1 | nvidia-lab: variants C, D, E; presets `ab`, `rounds`, `recomp`, `dispatches`, `crossover`, `latency`; fill in H1-H8 | days | the bottleneck: nothing about who wins is settled without it |
+| 1 | cuda-lab: variants C, D, E; presets `ab`, `rounds`, `recomp`, `dispatches`, `crossover`, `latency`; fill in H1-H8 | days | the bottleneck: nothing about who wins is settled without it |
 | 2 | M1: sync by spinning on a GPU-written flag or `MTLSharedEvent` instead of `waitUntilCompleted` | hours | may lower the H6 floor; a UMA-only trick |
 | 3 | M1: clock-scaling check (GPU keep-alive kernel, `powermetrics`) | hours | decides whether H7 is memory or power management |
 | 4 | Scatter-kernel upload: one dispatch copies all spans from an index list | hours | can exact copies beat full ones (H4), on both machines |

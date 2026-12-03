@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HMAB nvidia-lab driver (standard library only).
+"""HMAB cuda-lab driver (standard library only).
 
   hmab.py check            checksum invariant across all variants and copy policies
   hmab.py sweep PRESET     run a preset grid, write results/<preset>-<stamp>.csv, print a table

@@ -1,4 +1,4 @@
-# nvidia-lab
+# cuda-lab
 
 HMAB on a discrete NVIDIA GPU, using CUDA. Workload values come from
 [`../common/hmab_spec.h`](../common/hmab_spec.h); flags, CSV columns, copy policies,
@@ -61,7 +61,7 @@ make check
 make sweep PRESET=ab
 make sweep PRESET=recomp
 # Or from the repository root:
-make check LAB=nvidia-lab
+make check LAB=cuda-lab
 ```
 
 Linux requires CUDA and a CUDA-supported host C++ compiler. `ARCH` defaults to 86;
@@ -147,6 +147,10 @@ under load.
 
 
 ## First measurements (2026-12-03)
+
+Historical CSV/JSON files are preserved byte for byte. Their source and executable
+hashes describe the measurement builds from before the lab was renamed.
+
 
 PC: Intel Core i5-14500, RTX 3090 24 GiB, Windows 10 / WDDM, driver 610.88,
 CUDA 12.6. PCIe 4.0 x16 was observed during load. These are individual runs on the

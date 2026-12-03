@@ -18,7 +18,7 @@ Research question: where is the crossover - at what CPU<->GPU exchange frequency
 | [docs/findings.md](docs/findings.md) | conclusions so far, crossover rule, next steps |
 | [common/hmab_spec.h](common/hmab_spec.h) | single source of truth for workload values (C++, Metal, CUDA) |
 | [metal-lab/](metal-lab/) | Apple Silicon implementation (Metal) - done |
-| `nvidia-lab/` | PC implementation for the RTX 3090 (CUDA) - to do |
+| [cuda-lab/](cuda-lab/) | PC implementation for the RTX 3090 (CUDA) - done |
 
 ## Quick start
 
@@ -33,7 +33,7 @@ make run ARGS="--variant dual --upload pages --track mprotect"
 make help            # program flags
 ```
 
-Targets go to the lab selected by `LAB` (default `metal-lab`), e.g. `make check LAB=nvidia-lab`.
+Targets go to the lab selected by `LAB` (default `metal-lab`), e.g. `make check LAB=cuda-lab`.
 
 ## Variants
 
@@ -56,4 +56,4 @@ Hardware: Apple M1 (8-core GPU, 16 GB) and a PC with an RTX 3090.
   - copying only the changed ranges with scattered writes is 3.3x slower than copying everything (hundreds of thousands of copy commands, ~0.7 us of encoding each),
   - write tracking with mprotect costs ~5 us per page,
   - with the numbers from the recomp report, 8000 GPU dispatches dominate (~2.5 us each on M1).
-- **nvidia-lab** - next step: variants C, D, E on the same `common/hmab_spec.h`, same flags and CSV. Only then will we know whether and where the M1 wins.
+- **cuda-lab** - working: variants C, D, E, seven matching presets, checksum/reference validation and first RTX 3090 measurements. See [cuda-lab/README.md](cuda-lab/README.md) and `cuda-lab/results/`.

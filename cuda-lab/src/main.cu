@@ -650,7 +650,7 @@ int main(int argc, char** argv) {
     } else {
         int runtime = 0, driver = 0;
         CUDA(cudaRuntimeGetVersion(&runtime)); CUDA(cudaDriverGetVersion(&driver));
-        printf("HMAB nvidia-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s\n",
+        printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s\n",
                g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track);
         printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
                (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     set(CMAKE_CUDA_ARCHITECTURES 86 CACHE STRING "CUDA architectures (RTX 3090: 86)")
 endif()
-project(hmab_nvidia LANGUAGES CXX CUDA)
+project(hmab_cuda LANGUAGES CXX CUDA)
 add_executable(hmab src/main.cu)
 target_include_directories(hmab PRIVATE ../common)
 set_target_properties(hmab PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17
