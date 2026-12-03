@@ -13,17 +13,17 @@ CPU_WORKLOADS of cuda-lab/scripts/diag.py, so rows join with the PC diag-cpu row
 (workload, impl, core). Do not run it next to a sweep: both measure the same machine.
 """
 import csv
-import hashlib
 import io
-import json
-import platform
-import subprocess
 import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-REPO = ROOT.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import meta  # noqa: E402
+from meta import power, power_label, run  # noqa: E402,F401  (power* used by callers too)
+
+ROOT = meta.ROOT
+REPO = meta.REPO
 RESULTS = ROOT / "results"
 EXE = ROOT / "build" / "diag" / "cpu_bench"
 PHASE_EXE = ROOT / "build" / "diag" / "cpu_phase"
@@ -44,53 +44,6 @@ PC_CHECKSUMS = {"crossover d0.5 rb0": "617fde62eadf40a7", "ab": "044677d1eac91d3
 CORES = {"any": [], "E": ["taskpolicy", "-b"]}
 
 
-def run(cmd):
-    out = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
-    if out.returncode != 0:
-        sys.exit(f"{' '.join(map(str, cmd))} failed:\n{out.stderr}")
-    return out.stdout
-
-
-def tool(cmd):
-    return run(cmd).strip().splitlines()[0]
-
-
-def power():
-    """Power source and Low Power Mode; Apple Silicon may clock differently on battery."""
-    batt = run(["pmset", "-g", "batt"]).splitlines()
-    source = batt[0].split("'")[1] if "'" in batt[0] else batt[0]
-    charge = next((w.rstrip(";") for line in batt[1:] for w in line.split() if w.endswith("%;")), "")
-    low = next((line.split()[1] for line in run(["pmset", "-g"]).splitlines() if line.split()[:1] == ["lowpowermode"]), "?")
-    return {"source": source, "charge": charge, "lowpowermode": low}
-
-
-def power_label(pw):
-    return f"{'ac' if pw['source'].startswith('AC') else 'battery'}{'-lowpower' if pw['lowpowermode'] == '1' else ''}"
-
-
-def metadata(path, preset, note, pw):
-    """Environment next to the CSV: public release numbers only, no device identifiers."""
-    meta = {
-        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "preset": preset,
-        "power": pw,
-        "frames": FRAMES,
-        "warmup": WARMUP,
-        "platform": f"macOS {platform.mac_ver()[0]} ({tool(['sw_vers', '-buildVersion'])})",
-        "chip": tool(["sysctl", "-n", "machdep.cpu.brand_string"]),
-        "cores": f"{tool(['sysctl', '-n', 'hw.perflevel0.physicalcpu'])} performance + "
-                 f"{tool(['sysctl', '-n', 'hw.perflevel1.physicalcpu'])} efficiency",
-        "xcode": " ".join(run(["xcodebuild", "-version"]).split()),
-        "compiler": tool(["clang++", "--version"]),
-        "python": platform.python_version(),
-        "binaries_sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (EXE, PHASE_EXE, HMAB, METALLIB) if p.is_file()},
-        "sources_sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in SOURCES},
-        "note": note,
-    }
-    with path.with_suffix(".json").open("w", newline="\n") as f:
-        f.write(json.dumps(meta, indent=2) + "\n")
-
-
 def write(kind, rows, note, pw):
     RESULTS.mkdir(exist_ok=True)
     path = RESULTS / f"diag-{kind}-{time.strftime('%Y%m%d-%H%M%S')}.csv"
@@ -98,7 +51,7 @@ def write(kind, rows, note, pw):
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
-    metadata(path, f"diag-{kind}", note, pw)
+    meta.write(path, f"diag-{kind}", pw, [EXE, PHASE_EXE, HMAB, METALLIB], SOURCES, frames=FRAMES, warmup=WARMUP, note=note)
     print(f"written {path.relative_to(ROOT)}")
 
 

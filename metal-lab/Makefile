@@ -11,6 +11,10 @@ METALLIB := $(BUILD)/hmab.metallib
 PRESET   ?= ab
 PRESETS  := ab rounds state recomp dispatches crossover latency
 ARGS     ?=
+FRAMES   ?= 60
+WARMUP   ?= 10
+# CPU wait for the GPU in sweeps: block | spin
+WAIT     ?= block
 # diag step: all | cpu | phase
 STEP     ?= all
 CPU_BENCH := $(BUILD)/diag/cpu_bench
@@ -38,12 +42,12 @@ $(BUILD):
 check: all
 	$(PY) scripts/hmab.py check
 
-# make sweep PRESET=ab|rounds|state|recomp|dispatches|crossover|latency
+# make sweep PRESET=ab|rounds|state|recomp|dispatches|crossover|latency [WAIT=spin] [FRAMES=60 WARMUP=10]
 sweep: all
-	$(PY) scripts/hmab.py sweep $(PRESET)
+	$(PY) scripts/hmab.py sweep $(PRESET) --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT)
 
 sweep-all: all
-	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p || exit 1; done
+	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT) || exit 1; done
 
 # Step 0a/0b diagnosis of the CPU phase: make diag [STEP=cpu|phase]
 diag: all $(CPU_BENCH) $(CPU_PHASE)

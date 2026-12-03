@@ -3,6 +3,9 @@ LAB    ?= metal-lab
 ARGS   ?=
 PRESET ?= ab
 STEP   ?= all
+WAIT   ?= block
+FRAMES ?= 60
+WARMUP ?= 10
 SECRET_PATTERNS := tools/secret-patterns.txt
 
 .PHONY: all build run check sweep sweep-all diag help clean secrets secrets-all
@@ -10,7 +13,7 @@ SECRET_PATTERNS := tools/secret-patterns.txt
 all: build
 
 build run check sweep sweep-all diag help clean:
-	$(MAKE) -C $(LAB) $(subst build,all,$@) ARGS='$(ARGS)' PRESET=$(PRESET) STEP=$(STEP)
+	$(MAKE) -C $(LAB) $(subst build,all,$@) ARGS='$(ARGS)' PRESET=$(PRESET) STEP=$(STEP) WAIT=$(WAIT) FRAMES=$(FRAMES) WARMUP=$(WARMUP)
 
 # Run before every commit: lines added in staged changes must not match a secret pattern.
 # Git is called on its own first: if it fails (not a repository, or Windows "dubious

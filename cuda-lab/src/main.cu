@@ -35,11 +35,13 @@ enum class Variant { Dual, ZeroCopy, Gpu };
 enum class Upload { Full, Spans, Pages };
 enum class Download { Full, Readback };
 enum class Track { Soft, Mprotect };
+enum class Wait { Block, Spin };
 
 static const char* kVariantNames[] = {"dual", "zerocopy", "gpu"};
 static const char* kUploadNames[] = {"full", "spans", "pages"};
 static const char* kDownloadNames[] = {"full", "readback"};
 static const char* kTrackNames[] = {"soft", "mprotect"};
+static const char* kWaitNames[] = {"block", "spin"};
 
 static constexpr size_t kMB = 1024 * 1024;
 
@@ -48,6 +50,7 @@ struct Config {
     Upload upload = Upload::Full;
     Download download = Download::Full;
     Track track = Track::Soft;
+    Wait wait = Wait::Block;
     double state_mb = 64;
     int rounds = 8;
     int work = 16;
@@ -137,6 +140,8 @@ static void usage() {
         "  --readback F             fraction of state the CPU reads back per round, 0..1 (default 1)\n"
         "  --dispatches N           GPU dispatches the integration is split into (default 1)\n"
         "  --frames N --warmup N    measured and warmup frames (default 60, 10)\n"
+        "  --wait block|spin        CPU wait for the GPU: blocking stream sync, or poll\n"
+        "                           cudaStreamQuery like a game render thread (default block)\n"
         "dual only:\n"
         "  --upload full|spans|pages   host->GPU copy policy (default full)\n"
         "  --download full|readback    GPU->host copy policy (default full)\n"
@@ -167,6 +172,7 @@ static Config parse_args(int argc, char** argv) {
         else if (a == "--upload") c.upload = parse_enum<Upload>("--upload", val(), kUploadNames);
         else if (a == "--download") c.download = parse_enum<Download>("--download", val(), kDownloadNames);
         else if (a == "--track") c.track = parse_enum<Track>("--track", val(), kTrackNames);
+        else if (a == "--wait") c.wait = parse_enum<Wait>("--wait", val(), kWaitNames);
         else if (a == "--state-mb") c.state_mb = number(val());
         else if (a == "--rounds") c.rounds = integer(val());
         else if (a == "--work") c.work = integer(val());
@@ -401,6 +407,7 @@ struct Gpu {
     cudaDeviceProp prop{};
     cudaStream_t stream = nullptr;
     cudaEvent_t start = nullptr, stop = nullptr;
+    Wait wait = Wait::Block;
     Gpu() {
         CUDA(cudaSetDeviceFlags(cudaDeviceMapHost | cudaDeviceScheduleBlockingSync));
         CUDA(cudaGetDeviceProperties(&prop, 0));
@@ -414,7 +421,14 @@ struct Gpu {
         CUDA(cudaEventRecord(stop, stream));
         s.encode_ms += ms_since(encode_start);
         auto t = Clock::now();
-        CUDA(cudaStreamSynchronize(stream));
+        if (wait == Wait::Spin) {
+            // Keep the CPU busy like a game render thread; BlockingSync only affects sync calls.
+            cudaError_t e;
+            while ((e = cudaStreamQuery(stream)) == cudaErrorNotReady) {}
+            CUDA(e);
+        } else {
+            CUDA(cudaStreamSynchronize(stream));
+        }
         s.wait_ms += ms_since(t);
         float elapsed;
         CUDA(cudaEventElapsedTime(&elapsed, start, stop));
@@ -612,6 +626,7 @@ int main(int argc, char** argv) {
     Config c = parse_args(argc, argv);
     Shape sh = make_shape(c);
     Gpu g;
+    g.wait = c.wait;
     Run run(c, sh, g);
     run.setup();
     std::vector<FrameStats> frames;
@@ -642,18 +657,18 @@ int main(int argc, char** argv) {
     const char* track = dual && c.upload == Upload::Pages ? kTrackNames[(int)c.track] : "-";
     if (c.csv) {
         if (c.csv_header)
-            printf("chip,variant,upload,download,track,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
+            printf("chip,variant,upload,download,track,wait,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
                    "frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum\n");
-        printf("%s,%s,%s,%s,%s,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
-               g.prop.name, kVariantNames[(int)c.variant], up, down, track, (double)sh.bytes / kMB, c.rounds, c.work,
+        printf("%s,%s,%s,%s,%s,%s,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
+               g.prop.name, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], (double)sh.bytes / kMB, c.rounds, c.work,
                c.dirty, c.span, c.readback, c.page, c.dispatches, c.frames, med, p95, 1000.0 / med, m.cpu_ms / n,
                m.track_ms / n, m.encode_ms / n, m.wait_ms / n, m.gpu_ms / n, m.up_bytes / n / kMB, m.down_bytes / n / kMB,
                m.copy_cmds / n, m.faults / n, (unsigned long long)sum);
     } else {
         int runtime = 0, driver = 0;
         CUDA(cudaRuntimeGetVersion(&runtime)); CUDA(cudaDriverGetVersion(&driver));
-        printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s\n",
-               g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track);
+        printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s wait=%s\n",
+               g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait]);
         printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
                (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);
         printf("frame median %.3f ms  p95 %.3f ms  (%.1f fps, %d frames)\n", med, p95, 1000.0 / med, c.frames);

@@ -17,7 +17,7 @@ A frame is `--rounds` rounds. One round:
 1. **CPU mutate** - the CPU overwrites `round(dirty * slots)` slots chosen by `hmab_slot(frame, round, i)` with `hmab_spawn` values (write without read; duplicate slots write equal values). CPU code computes the eight per-round seeds once with `hmab_spawn_seed(frame, round, c)` and writes `hmab_spawn_from_seed(p, seed[c], c)`, which is bit-identical to `hmab_spawn` but does not depend on the compiler hoisting the seed out of the particle loop (MSVC does not; `docs/work/findings_0312_2315.md`, `findings_0312_2325.md`). GPU kernels may keep calling `hmab_spawn`.
 2. **CPU readback** - the CPU counts particles with `pos.x > 0` in the prefix `[0, readback * N)`. The result (an integer) is the decision for the GPU.
 3. **GPU integrate** - each particle takes `--work` steps: `v = fma(cen - p, DT, v) * DAMP; p = fma(v, DT, p)`, where `cen = hmab_center(count)`. Split into `--dispatches` dispatches.
-4. **Fence** - the CPU waits for the GPU before the next round (a real dependency in both directions).
+4. **Fence** - the CPU waits for the GPU before the next round (a real dependency in both directions). `--wait block` (default) sleeps in the API's blocking wait (`waitUntilCompleted`, `cudaStreamSynchronize` with blocking sync); `--wait spin` polls the completion status in a loop (`MTLCommandBuffer.status`, `cudaStreamQuery`), like a game render thread spinning on its fence. The wait mode never changes the state, only timing: a blocking wait lets the CPU idle and the next CPU phase start slower (`docs/work/findings_0312_2340.md`).
 
 The frame index counts from 0 including warmup.
 
@@ -51,7 +51,7 @@ Bit equality across labs is not required: Metal compiles with fast-math by defau
 One row per run (`--csv`, header with `--csv-header`):
 
 ```
-chip,variant,upload,download,track,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,
+chip,variant,upload,download,track,wait,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,
 frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum
 ```
 
@@ -65,7 +65,11 @@ Times in ms, averaged per frame (except the frame time median and p95):
 
 `retained` in sweep tables = variant E frame time / variant frame time for the same workload. It compares architectures of different power: how much each loses to CPU-GPU cooperation relative to its own baseline.
 
+`wait` (added 2026-12-03) is part of the join key; CSV files written before it have no `wait` column and were all measured with `block`.
+
 ## Presets (`make sweep PRESET=...`)
+
+Every sweep takes `WAIT=block|spin` (default `block`) and `FRAMES` / `WARMUP` (default 60 / 10), e.g. `make sweep PRESET=crossover WAIT=spin`. A spin sweep writes `results/<preset>-wait-spin-<stamp>.csv`. Both labs write a JSON with the environment next to every result CSV.
 
 | Preset | Question |
 |---|---|

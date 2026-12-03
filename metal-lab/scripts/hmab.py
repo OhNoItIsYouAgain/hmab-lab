@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """HMAB metal-lab driver (standard library only).
 
-  hmab.py check            checksum invariant across all variants and copy policies
-  hmab.py sweep PRESET     run a preset grid, write results/<preset>-<stamp>.csv, print a table
+  hmab.py check            checksum invariant across all variants, copy policies and wait modes
+  hmab.py sweep PRESET [--frames N] [--warmup N] [--wait block|spin]
+                           run a preset grid, write results/<preset>[-wait-spin]-<stamp>.csv
+                           with its .json metadata, print a table
 """
+import argparse
 import csv
 import io
 import subprocess
@@ -11,9 +14,14 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import meta  # noqa: E402
+
+ROOT = meta.ROOT
 BIN = ROOT / "build" / "hmab"
+METALLIB = ROOT / "build" / "hmab.metallib"
 RESULTS = ROOT / "results"
+SOURCES = [ROOT / "src" / "main.mm", ROOT / "shaders" / "hmab.metal", meta.REPO / "common" / "hmab_spec.h"]
 
 # Every way of running one workload on this machine; all must agree bit for bit.
 VARIANTS = {
@@ -56,6 +64,12 @@ def check():
     if len(set(seen.values())) != len(seen):
         print("FAIL different workloads produced the same state")
         failed = True
+    # How the CPU waits for the GPU must not change the state.
+    case = CHECK_CASES[0]
+    spin = {name: run(base + case + v + ["--wait", "spin"])["checksum"] for name, v in VARIANTS.items()}
+    ok = set(spin.values()) == {seen[" ".join(case)]}
+    failed |= not ok
+    print(f"{'OK  ' if ok else 'FAIL'} --wait spin, {' '.join(case)}: {sorted(set(spin.values()))}")
     sys.exit(1 if failed else 0)
 
 
@@ -90,20 +104,23 @@ PRESETS = {
 COLUMNS = ["frame_ms_med", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms", "up_mb", "down_mb", "copy_cmds", "faults"]
 
 
-def sweep(preset):
-    if preset not in PRESETS:
-        sys.exit(f"unknown preset '{preset}', choose from: {', '.join(PRESETS)}")
+def sweep(preset, frames=60, warmup=10, wait="block"):
+    pw = meta.power()
+    print(f"  power: {pw}", flush=True)
     RESULTS.mkdir(exist_ok=True)
-    path = RESULTS / f"{preset}-{time.strftime('%Y%m%d-%H%M%S')}.csv"
+    tag = "" if wait == "block" else f"-wait-{wait}"
+    path = RESULTS / f"{preset}{tag}-{time.strftime('%Y%m%d-%H%M%S')}.csv"
+    common = ["--frames", str(frames), "--warmup", str(warmup), "--wait", wait]
     rows = []
     for name, args in PRESETS[preset]:
-        row = {"label": name, **run(args)}
+        row = {"label": name, **run(args + common)}
         rows.append(row)
         print(f"  {name:16} {' '.join(args)}  ->  {float(row['frame_ms_med']):.3f} ms", flush=True)
     with path.open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
+    meta.write(path, preset, pw, [BIN, METALLIB], SOURCES, frames=frames, warmup=warmup, wait=wait)
 
     # Retained performance: GPU-only frame time / variant frame time for the same workload.
     def key(r):
@@ -120,9 +137,20 @@ def sweep(preset):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 2 and sys.argv[1] == "check":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check")
+    sweep_parser = commands.add_parser("sweep")
+    sweep_parser.add_argument("preset", choices=list(PRESETS))
+    sweep_parser.add_argument("--frames", type=int, default=60)
+    sweep_parser.add_argument("--warmup", type=int, default=10)
+    sweep_parser.add_argument("--wait", choices=["block", "spin"], default="block")
+    args = parser.parse_args()
+    if not BIN.is_file():
+        sys.exit(f"build the binary first: {BIN}")
+    if args.command == "check":
         check()
-    elif len(sys.argv) >= 3 and sys.argv[1] == "sweep":
-        sweep(sys.argv[2])
     else:
-        sys.exit(__doc__)
+        if args.frames < 1 or args.warmup < 0:
+            parser.error("frames >= 1 and warmup >= 0 required")
+        sweep(args.preset, args.frames, args.warmup, args.wait)

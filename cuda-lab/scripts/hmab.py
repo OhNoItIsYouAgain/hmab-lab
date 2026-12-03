@@ -46,7 +46,7 @@ def run(args):
     if out.returncode != 0:
         sys.exit(f"hmab {' '.join(args)} failed:\n{out.stderr}")
     rows = list(csv.DictReader(io.StringIO(out.stdout)))
-    if len(rows) != 1 or len(rows[0]) != 27 or None in rows[0] or None in rows[0].values():
+    if len(rows) != 1 or len(rows[0]) != 28 or None in rows[0] or None in rows[0].values():
         sys.exit(f"invalid CSV from hmab: {out.stdout!r}")
     row = rows[0]
     for column in COLUMNS:
@@ -186,15 +186,16 @@ PRESETS = {
 COLUMNS = ["frame_ms_med", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms", "up_mb", "down_mb", "copy_cmds", "faults"]
 
 
-def sweep(preset, frames=60, warmup=10):
+def sweep(preset, frames=60, warmup=10, wait='block'):
     if preset not in PRESETS:
         sys.exit(f"unknown preset '{preset}', choose from: {', '.join(PRESETS)}")
     RESULTS.mkdir(exist_ok=True)
-    path = RESULTS / f"{preset}-{time.strftime('%Y%m%d-%H%M%S')}.csv"
-    metadata(path, preset, frames, warmup)
+    tag = '' if wait == 'block' else f'-wait-{wait}'
+    path = RESULTS / f"{preset}{tag}-{time.strftime('%Y%m%d-%H%M%S')}.csv"
+    metadata(path, preset, frames, warmup, wait)
     rows = []
     for name, args in PRESETS[preset]:
-        row = {"label": name, **run(args + ["--frames", str(frames), "--warmup", str(warmup)])}
+        row = {"label": name, **run(args + ["--frames", str(frames), "--warmup", str(warmup), "--wait", wait])}
         rows.append(row)
         with path.open("a", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(row.keys()), lineterminator="\n")
@@ -216,7 +217,7 @@ def sweep(preset, frames=60, warmup=10):
     print(f"\nwritten {path.relative_to(ROOT)}")
 
 
-def metadata(path, preset, frames, warmup):
+def metadata(path, preset, frames, warmup, wait='block'):
     def command(args):
         if not shutil.which(args[0]):
             return None
@@ -234,7 +235,7 @@ def metadata(path, preset, frames, warmup):
         return hashlib.sha256(p.read_bytes()).hexdigest()
     data = {
         'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        'preset': preset, 'frames': frames, 'warmup': warmup,
+        'preset': preset, 'frames': frames, 'warmup': warmup, 'wait': wait,
         'platform': platform.platform(), 'cpu': cpu,
         'python': platform.python_version(),
         'gpu': command(['nvidia-smi', '--query-gpu=name,driver_version,pci.bus_id,pcie.link.gen.current,pcie.link.width.current,memory.total', '--format=csv']),
@@ -256,6 +257,7 @@ if __name__ == '__main__':
     sweep_parser.add_argument('preset', choices=list(PRESETS))
     sweep_parser.add_argument('--frames', type=int, default=60)
     sweep_parser.add_argument('--warmup', type=int, default=10)
+    sweep_parser.add_argument('--wait', choices=['block', 'spin'], default='block')
     args = parser.parse_args()
     if not BIN.is_file():
         sys.exit(f'build the CUDA binary first: {BIN}')
@@ -264,4 +266,4 @@ if __name__ == '__main__':
     else:
         if args.frames < 1 or args.warmup < 0:
             parser.error('frames >= 1 and warmup >= 0 required')
-        sweep(args.preset, args.frames, args.warmup)
+        sweep(args.preset, args.frames, args.warmup, args.wait)

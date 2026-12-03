@@ -3,6 +3,8 @@ ARGS ?=
 PRESET ?= ab
 FRAMES ?= 60
 WARMUP ?= 10
+# CPU wait for the GPU in sweeps: block | spin
+WAIT ?= block
 # diag step: all | build | cpu | mem | gpu | pattern | sched
 STEP ?= all
 PRESETS := ab rounds state recomp dispatches crossover latency
@@ -20,11 +22,11 @@ run: all
 	build/hmab.exe $(ARGS)
 check:
 	$(PS) -Action check
-# make sweep PRESET=crossover [FRAMES=60 WARMUP=10]
+# make sweep PRESET=crossover [WAIT=spin] [FRAMES=60 WARMUP=10]
 sweep:
-	$(PS) -Action sweep -Preset $(PRESET) -Frames $(FRAMES) -Warmup $(WARMUP)
+	$(PS) -Action sweep -Preset $(PRESET) -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT)
 sweep-all:
-	$(PS) -Action sweep-all -Frames $(FRAMES) -Warmup $(WARMUP)
+	$(PS) -Action sweep-all -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT)
 # Step 0 diagnosis (CPU phase, memory kinds, zero-copy bandwidth): make diag [STEP=cpu]
 diag:
 	$(PS) -Action diag -Step $(STEP)
@@ -47,9 +49,9 @@ run: all
 check: all
 	$(PY) scripts/hmab.py check
 sweep: all
-	$(PY) scripts/hmab.py sweep $(PRESET) --frames $(FRAMES) --warmup $(WARMUP)
+	$(PY) scripts/hmab.py sweep $(PRESET) --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT)
 sweep-all: all
-	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p --frames $(FRAMES) --warmup $(WARMUP) || exit 1; done
+	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT) || exit 1; done
 diag:
 	@echo "diag is Windows-only for now (MSVC/clang-cl builds, thread affinity)"; exit 1
 help: all

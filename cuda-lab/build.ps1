@@ -7,6 +7,8 @@ param(
     [string[]]$RunArgs = @(),
     [int]$Frames = 60,
     [int]$Warmup = 10,
+    [ValidateSet('block','spin')]
+    [string]$Wait = 'block',
     [ValidateSet('all','build','cpu','mem','gpu','pattern','sched')]
     [string]$Step = 'all'
 )
@@ -48,10 +50,10 @@ $driver = Join-Path $PSScriptRoot 'scripts\hmab.py'
 $env:HMAB_BIN = $binary
 switch ($Action) {
     'check' { & python $driver check }
-    'sweep' { & python $driver sweep $Preset --frames $Frames --warmup $Warmup }
+    'sweep' { & python $driver sweep $Preset --frames $Frames --warmup $Warmup --wait $Wait }
     'sweep-all' {
         foreach ($p in @('ab','rounds','state','recomp','dispatches','crossover','latency')) {
-            & python $driver sweep $p --frames $Frames --warmup $Warmup
+            & python $driver sweep $p --frames $Frames --warmup $Warmup --wait $Wait
             if ($LASTEXITCODE -ne 0) { throw "Sweep failed: $p" }
         }
     }
