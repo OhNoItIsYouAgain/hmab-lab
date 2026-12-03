@@ -1,0 +1,16 @@
+{
+  "created_at": "2026-12-03T21:59:41.547787+01:00",
+  "preset": "ab",
+  "frames": 60,
+  "warmup": 10,
+  "platform": "Windows-10-10.0.19045-SP0",
+  "cpu": "Intel64 Family 6 Model 191 Stepping 2, GenuineIntel",
+  "python": "3.10.11",
+  "gpu": "name, driver_version, pci.bus_id, pcie.link.gen.current, pcie.link.width.current, memory.total [MiB]\nNVIDIA GeForce RTX 3090, 610.88, 00000000:01:00.0, 1, 16, 24576 MiB",
+  "cuda_toolkit": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2024 NVIDIA Corporation\nBuilt on Wed_Oct_30_01:18:48_Pacific_Daylight_Time_2024\nCuda compilation tools, release 12.6, V12.6.85\nBuild cuda_12.6.r12.6/compiler.35059454_0",
+  "timing": "encode overlaps device execution; gpu_ms is CUDA event elapsed interval, including submission gaps",
+  "cpu_model": "Intel(R) Core(TM) i5-14500",
+  "source_sha256": "512a1f75abe8bdeb44dee117951cabf2476001ad99004e6627803d4c61211686",
+  "binary_sha256": "8addec7ce157c9690c12fc0a5c7210d38f6189c2ca803d13d94c066dd7920754",
+  "note": "Initial scalar-memory-access implementation, superseded by explicit float4 vector loads/stores. All six variants had identical checksums."
+}
