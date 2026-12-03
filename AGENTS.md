@@ -15,7 +15,7 @@ Shared by every agent working in this repository (Codex reads this file; `CLAUDE
 - Building, running, testing and measuring are Makefile targets. Every lab exposes the same names: `all`, `run`, `check`, `sweep`, `sweep-all`, `help`, `clean`. The root `Makefile` forwards them to the lab chosen by `LAB` (default `metal-lab`), e.g. `make check LAB=cuda-lab`.
 - New automation starts as a Makefile target, not as a loose command in a README.
 - Where `make` is not available (plain Windows PowerShell), `cuda-lab/build.ps1 -Action <target>` mirrors the same target names. Keep the two in sync when adding or renaming a target.
-- Lab-specific extras are allowed next to the common names: `diag` runs the diagnostic tools (cuda-lab: `STEP=build|cpu|mem|gpu|pattern|sched|all`, tools in `cuda-lab/diag/`; metal-lab: `STEP=cpu|all`, builds `cuda-lab/diag/cpu_bench.cpp` with Apple clang).
+- Lab-specific extras are allowed next to the common names: `diag` runs the diagnostic tools (cuda-lab: `STEP=build|cpu|mem|gpu|pattern|sched|all`, tools in `cuda-lab/diag/`; metal-lab: `STEP=cpu|phase|all`, builds `cuda-lab/diag/cpu_bench.cpp` with Apple clang and `metal-lab/diag/cpu_phase.mm`).
 
 ## 3. The project runs on macOS and Windows
 
@@ -43,6 +43,8 @@ Record only public release numbers and model names. Never record device identifi
 | Hardware | Apple M1, 8-core GPU, 16 GB unified memory |
 
 The Metal compiler version sets shader code generation (fast-math is on by default), and the macOS version sets the GPU driver: dispatch overhead, command buffer completion latency and power management all moved measurably in our results (see `docs/findings.md`, H6 and H7). Check with `sw_vers`, `xcodebuild -version` and `xcrun metal --version`.
+
+Measure on AC power with Low Power Mode off, and record the power source with every result (`pmset -g batt`, `pmset -g | grep lowpowermode`; the metal-lab diag metadata does it). On this M1, battery with Low Power Mode off measured within run-to-run noise of AC ([docs/work/findings_0312_2340.md](docs/work/findings_0312_2340.md)), so the earlier battery baselines stay valid; Low Power Mode on would not.
 
 ### Windows - cuda-lab
 
