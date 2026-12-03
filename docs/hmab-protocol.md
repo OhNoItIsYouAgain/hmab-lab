@@ -74,3 +74,5 @@ Times in ms, averaged per frame (except the frame time median and p95):
 | `state` | how it drops with shared state size |
 | `recomp` | numbers from the recomp report: 32 MB state, ~6 MB changed in ~700 blocks, 8000 dispatches |
 | `dispatches` | the cost of command count alone at the same work |
+| `crossover` | dirty x readback grid with 64 KB spans: where UMA beats two memories on bandwidth |
+| `latency` | little data, 32 rounds: the fixed cost of one CPU<->GPU round trip |

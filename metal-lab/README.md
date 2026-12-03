@@ -19,7 +19,7 @@ macOS on Apple Silicon, Xcode with the Metal toolchain (`xcrun metal`), Python 3
 ```sh
 make                      # build/hmab + build/hmab.metallib
 make check                # invariant: every variant -> the same checksum
-make sweep PRESET=ab      # ab | rounds | state | recomp | dispatches -> results/*.csv
+make sweep PRESET=ab      # ab|rounds|state|recomp|dispatches|crossover|latency
 make sweep-all            # all presets in a row
 make help                 # all program flags
 make run ARGS="--variant uma --state-mb 64 --rounds 8"

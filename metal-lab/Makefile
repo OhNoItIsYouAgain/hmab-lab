@@ -9,7 +9,7 @@ PY      := python3
 BIN      := $(BUILD)/hmab
 METALLIB := $(BUILD)/hmab.metallib
 PRESET   ?= ab
-PRESETS  := ab rounds state recomp dispatches
+PRESETS  := ab rounds state recomp dispatches crossover latency
 ARGS     ?=
 
 .PHONY: all run check sweep sweep-all help clean
@@ -33,7 +33,7 @@ $(BUILD):
 check: all
 	$(PY) scripts/hmab.py check
 
-# make sweep PRESET=ab|rounds|state|recomp|dispatches
+# make sweep PRESET=ab|rounds|state|recomp|dispatches|crossover|latency
 sweep: all
 	$(PY) scripts/hmab.py sweep $(PRESET)
 

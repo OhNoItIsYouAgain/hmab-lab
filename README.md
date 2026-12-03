@@ -15,6 +15,7 @@ Research question: where is the crossover - at what CPU<->GPU exchange frequency
 | Path | Contents |
 |---|---|
 | [docs/hmab-protocol.md](docs/hmab-protocol.md) | contract shared by the labs: workload, variants, flags, CSV, invariant |
+| [docs/findings.md](docs/findings.md) | conclusions so far, crossover rule, next steps |
 | [common/hmab_spec.h](common/hmab_spec.h) | single source of truth for workload values (C++, Metal, CUDA) |
 | [metal-lab/](metal-lab/) | Apple Silicon implementation (Metal) - done |
 | `nvidia-lab/` | PC implementation for the RTX 3090 (CUDA) - to do |
@@ -26,7 +27,7 @@ macOS on Apple Silicon, Xcode with the Metal toolchain, Python 3:
 ```sh
 make                 # build metal-lab
 make check           # invariant: every variant ends in an identical state
-make sweep PRESET=ab # measurement -> metal-lab/results/*.csv (ab | rounds | state | recomp | dispatches)
+make sweep PRESET=ab # measurement -> metal-lab/results/*.csv (ab | rounds | state | recomp | dispatches | crossover | latency)
 make sweep-all       # all presets
 make run ARGS="--variant dual --upload pages --track mprotect"
 make help            # program flags

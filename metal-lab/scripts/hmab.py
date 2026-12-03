@@ -77,6 +77,14 @@ PRESETS = {
                for n in VARIANTS],
     # Command count alone: same work split into more dispatches.
     "dispatches": grid(["--state-mb", "32", "--rounds", "4"], "--dispatches", [1, 100, 1000, 4000, 16000], ["A uma", "E gpu"]),
+    # How much of the state the CPU touches per round (dirty + readback); 64 KB spans keep
+    # copy command overhead out, so this isolates bandwidth (findings H3).
+    "crossover": [(n, ["--state-mb", "32", "--rounds", "8", "--span", "65536", "--dirty", d, "--readback", rb] + VARIANTS[n])
+                  for rb in ["0.0", "0.25", "0.5", "1.0"] for d in ["0.05", "0.2", "0.5"]
+                  for n in ["A uma", "B dual full", "B dual spans", "E gpu"]],
+    # Round-trip floor: tiny data, many exchanges (findings H6).
+    "latency": [(n, ["--state-mb", mb, "--rounds", "32", "--dirty", "0.05", "--readback", "0.05"] + VARIANTS[n])
+                for mb in ["1", "4"] for n in ["A uma", "B dual spans", "E gpu"]],
 }
 
 COLUMNS = ["frame_ms_med", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms", "up_mb", "down_mb", "copy_cmds", "faults"]
