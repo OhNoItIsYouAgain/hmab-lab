@@ -11,10 +11,11 @@ METALLIB := $(BUILD)/hmab.metallib
 PRESET   ?= ab
 PRESETS  := ab rounds state recomp dispatches crossover latency
 ARGS     ?=
-# diag step: all | cpu
+# diag step: all | cpu | phase
 STEP     ?= all
 CPU_BENCH := $(BUILD)/diag/cpu_bench
 CPU_BENCH_SRC := ../cuda-lab/diag/cpu_bench.cpp
+CPU_PHASE := $(BUILD)/diag/cpu_phase
 
 .PHONY: all run check sweep sweep-all diag help clean
 
@@ -44,13 +45,17 @@ sweep: all
 sweep-all: all
 	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p || exit 1; done
 
-# Step 0a: the CPU phase alone, built by Apple clang (same source as the PC diag): make diag [STEP=cpu]
-diag: $(CPU_BENCH)
+# Step 0a/0b diagnosis of the CPU phase: make diag [STEP=cpu|phase]
+diag: all $(CPU_BENCH) $(CPU_PHASE)
 	$(PY) scripts/diag.py $(STEP)
 
 $(CPU_BENCH): $(CPU_BENCH_SRC) $(COMMON)/hmab_spec.h
 	mkdir -p $(dir $@)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I$(COMMON) $(CPU_BENCH_SRC) -o $@
+
+$(CPU_PHASE): diag/cpu_phase.mm $(COMMON)/hmab_spec.h
+	mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) diag/cpu_phase.mm -o $@ $(LDFLAGS)
 
 help: all
 	$(BIN) --help
