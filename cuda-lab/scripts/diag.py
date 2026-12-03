@@ -56,7 +56,7 @@ def clang_cl():
 
 def cpu_binaries():
     """name -> path of every cpu_bench build that exists."""
-    names = ['nvcc', 'msvc', 'msvc-avx2', 'clang-cl', 'clang-cl-avx2']
+    names = ['nvcc', 'msvc', 'msvc-avx2', 'clang-cl', 'clang-cl-sse42', 'clang-cl-avx2']
     return {n: OUT / f'cpu_bench-{n}{EXE}' for n in names if (OUT / f'cpu_bench-{n}{EXE}').is_file()}
 
 
@@ -75,7 +75,9 @@ def build():
     if not cc:
         print('  clang-cl not found, skipping clang builds', flush=True)
         return
-    for name, extra in [('clang-cl', []), ('clang-cl-avx2', ['/arch:AVX2'])]:
+    # sse42: 128-bit vectors with a 32-bit integer multiply (pmulld), the x86 counterpart of
+    # the M1's NEON; plain SSE2 has no pmulld, AVX2 has 256-bit vectors.
+    for name, extra in [('clang-cl', []), ('clang-cl-sse42', ['-msse4.2']), ('clang-cl-avx2', ['/arch:AVX2'])]:
         sh([cc, '/nologo', '/std:c++17', '/O2', '/fp:precise', '/EHsc', *extra, inc, src,
             f'/Fe{OUT / f"cpu_bench-{name}{EXE}"}', f'/Fo{OUT}\\'])
 

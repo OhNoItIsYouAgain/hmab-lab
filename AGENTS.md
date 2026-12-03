@@ -54,13 +54,15 @@ Measure on AC power with Low Power Mode off, and record the power source with ev
 | Power plan | Balanced |
 | NVIDIA driver | 610.88 |
 | CUDA toolkit | 12.6 (nvcc V12.6.85) |
-| MSVC | 19.42.34435 (Build Tools 14.42), x64 |
-| Windows SDK | 10.0.22000.0 |
+| Visual Studio Build Tools | 2022 17.12.3, toolset 14.42.34433 |
+| MSVC | 19.42.34435, x64 |
+| clang-cl | 18.1.8 (VS component "C++ Clang tools for Windows", installed 2026-12-03; used by `make diag` only) |
+| Windows SDK | 10.0.22621.0, selected by vcvars (installed with clang-cl on 2026-12-03 23:45). Results before that used 10.0.22000.0, which is still installed |
 | CMake / GNU Make / Python | 3.31.6 / 4.4.1 / 3.10.11 |
 | CPU | Intel Core i5-14500 (6 P-cores with HT + 8 E-cores, 20 threads) |
 | GPU | NVIDIA GeForce RTX 3090, 24 GB, PCIe 4.0 x16 (observed under load) |
 
-Windows 10 has no hybrid-aware scheduling (Thread Director support arrived in Windows 11); an E-core runs the HMAB CPU phase about 1.85x slower than a P-core (`cuda-lab/results/diag-cpu-*.csv`). Host code is compiled by MSVC (directly or as nvcc's host compiler), whose code generation differs measurably from Apple clang on the same source (see `docs/work/findings_0312_2315.md`). Check with `winver`, `nvidia-smi`, `nvcc --version`, `cl`, `powercfg /getactivescheme`.
+Windows 10 has no hybrid-aware scheduling (Thread Director support arrived in Windows 11); an E-core runs the HMAB CPU phase about 1.85x slower than a P-core (`cuda-lab/results/diag-cpu-*.csv`). Host code of `hmab.exe` is compiled by MSVC as nvcc's host compiler. On the CPU phase MSVC neither hoists the loop-invariant spawn hash nor vectorizes the loop; clang-cl on the same source and core is 4.3x faster (`docs/work/findings_0312_2315.md`, `docs/work/findings_0312_2350.md`). Check with `winver`, `nvidia-smi`, `nvcc --version`, `cl`, `clang-cl --version`, `powercfg /getactivescheme`, and `WindowsSDKVersion` inside the vcvars environment.
 
 ## 5. Work log, handoff between machines, measurement method
 

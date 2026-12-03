@@ -1,0 +1,73 @@
+workload,build,core,compiler,isa,impl,mem,cpu,eff_class,state_mb,rounds,dirty,span,readback,mutate_ms_med,count_ms_med,ns_per_particle,checksum,sink
+crossover d0.5 rb0,nvcc,any,nvcc+msvc,sse2,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,49.8019,0.0001,11.874,617fde62eadf40a7,0
+crossover d0.5 rb0,nvcc,P,nvcc+msvc,sse2,ref,malloc,0,1,32.00,8,0.5000,65536,0.0000,49.6056,0.0001,11.827,617fde62eadf40a7,0
+crossover d0.5 rb0,nvcc,E,nvcc+msvc,sse2,ref,malloc,19,0,32.00,8,0.5000,65536,0.0000,89.2045,0.0003,21.268,617fde62eadf40a7,0
+crossover d0.5 rb0,nvcc,any,nvcc+msvc,sse2,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,22.0670,0.0001,5.261,617fde62eadf40a7,0
+crossover d0.5 rb0,nvcc,P,nvcc+msvc,sse2,hoisted,malloc,0,1,32.00,8,0.5000,65536,0.0000,21.9568,0.0002,5.235,617fde62eadf40a7,0
+crossover d0.5 rb0,nvcc,E,nvcc+msvc,sse2,hoisted,malloc,19,0,32.00,8,0.5000,65536,0.0000,36.6254,0.0002,8.732,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,any,msvc,sse2,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,49.8122,0.0001,11.876,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,P,msvc,sse2,ref,malloc,0,1,32.00,8,0.5000,65536,0.0000,49.7347,0.0001,11.858,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,E,msvc,sse2,ref,malloc,19,0,32.00,8,0.5000,65536,0.0000,89.1825,0.0003,21.263,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,any,msvc,sse2,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,22.0309,0.0001,5.253,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,P,msvc,sse2,hoisted,malloc,0,1,32.00,8,0.5000,65536,0.0000,22.0246,0.0002,5.251,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,E,msvc,sse2,hoisted,malloc,19,0,32.00,8,0.5000,65536,0.0000,36.5953,0.0005,8.725,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,any,msvc,avx2,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,49.5738,0.0002,11.819,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,P,msvc,avx2,ref,malloc,0,1,32.00,8,0.5000,65536,0.0000,49.5539,0.0001,11.815,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,E,msvc,avx2,ref,malloc,19,0,32.00,8,0.5000,65536,0.0000,89.2620,0.0004,21.282,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,any,msvc,avx2,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,22.5612,0.0002,5.379,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,P,msvc,avx2,hoisted,malloc,0,1,32.00,8,0.5000,65536,0.0000,22.4784,0.0002,5.359,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,E,msvc,avx2,hoisted,malloc,19,0,32.00,8,0.5000,65536,0.0000,36.5886,0.0003,8.723,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl,any,clang-cl,sse2,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,16.6566,0.0001,3.971,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl,P,clang-cl,sse2,ref,malloc,0,1,32.00,8,0.5000,65536,0.0000,16.7744,0.0002,3.999,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl,E,clang-cl,sse2,ref,malloc,19,0,32.00,8,0.5000,65536,0.0000,27.2129,0.0003,6.488,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl,any,clang-cl,sse2,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,16.6961,0.0002,3.981,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl,P,clang-cl,sse2,hoisted,malloc,0,1,32.00,8,0.5000,65536,0.0000,16.6770,0.0001,3.976,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl,E,clang-cl,sse2,hoisted,malloc,19,0,32.00,8,0.5000,65536,0.0000,27.2164,0.0003,6.489,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-sse42,any,clang-cl,sse4.2,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,11.5545,0.0001,2.755,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-sse42,P,clang-cl,sse4.2,ref,malloc,0,1,32.00,8,0.5000,65536,0.0000,11.5273,0.0001,2.748,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-sse42,E,clang-cl,sse4.2,ref,malloc,19,0,32.00,8,0.5000,65536,0.0000,18.8519,0.0002,4.495,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-sse42,any,clang-cl,sse4.2,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,11.3612,0.0001,2.709,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-sse42,P,clang-cl,sse4.2,hoisted,malloc,0,1,32.00,8,0.5000,65536,0.0000,11.5136,0.0001,2.745,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-sse42,E,clang-cl,sse4.2,hoisted,malloc,19,0,32.00,8,0.5000,65536,0.0000,18.8376,0.0002,4.491,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-avx2,any,clang-cl,avx2,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,11.2598,0.0001,2.685,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-avx2,P,clang-cl,avx2,ref,malloc,0,1,32.00,8,0.5000,65536,0.0000,11.2666,0.0001,2.686,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-avx2,E,clang-cl,avx2,ref,malloc,19,0,32.00,8,0.5000,65536,0.0000,22.0629,0.0002,5.260,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-avx2,any,clang-cl,avx2,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,11.1974,0.0002,2.670,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-avx2,P,clang-cl,avx2,hoisted,malloc,0,1,32.00,8,0.5000,65536,0.0000,11.2912,0.0001,2.692,617fde62eadf40a7,0
+crossover d0.5 rb0,clang-cl-avx2,E,clang-cl,avx2,hoisted,malloc,19,0,32.00,8,0.5000,65536,0.0000,22.0056,0.0003,5.247,617fde62eadf40a7,0
+ab,nvcc,any,nvcc+msvc,sse2,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,42.1762,22.7059,12.569,044677d1eac91d35,293603014
+ab,nvcc,P,nvcc+msvc,sse2,ref,malloc,0,1,64.00,8,0.2000,256,1.0000,42.0457,22.5907,12.531,044677d1eac91d35,293603014
+ab,nvcc,E,nvcc+msvc,sse2,ref,malloc,19,0,64.00,8,0.2000,256,1.0000,82.0303,30.1945,24.447,044677d1eac91d35,293603014
+ab,nvcc,any,nvcc+msvc,sse2,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,20.8466,22.6240,6.213,044677d1eac91d35,293603014
+ab,nvcc,P,nvcc+msvc,sse2,hoisted,malloc,0,1,64.00,8,0.2000,256,1.0000,20.7676,22.9492,6.189,044677d1eac91d35,293603014
+ab,nvcc,E,nvcc+msvc,sse2,hoisted,malloc,19,0,64.00,8,0.2000,256,1.0000,34.4421,30.4780,10.265,044677d1eac91d35,293603014
+ab,msvc,any,msvc,sse2,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,48.2361,29.9760,14.375,044677d1eac91d35,293603014
+ab,msvc,P,msvc,sse2,ref,malloc,0,1,64.00,8,0.2000,256,1.0000,45.3038,24.0496,13.502,044677d1eac91d35,293603014
+ab,msvc,E,msvc,sse2,ref,malloc,19,0,64.00,8,0.2000,256,1.0000,82.1891,29.3983,24.494,044677d1eac91d35,293603014
+ab,msvc,any,msvc,sse2,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,20.8468,21.8749,6.213,044677d1eac91d35,293603014
+ab,msvc,P,msvc,sse2,hoisted,malloc,0,1,64.00,8,0.2000,256,1.0000,20.9601,21.7048,6.247,044677d1eac91d35,293603014
+ab,msvc,E,msvc,sse2,hoisted,malloc,19,0,64.00,8,0.2000,256,1.0000,34.5278,29.6272,10.290,044677d1eac91d35,293603014
+ab,msvc-avx2,any,msvc,avx2,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,42.2614,21.8303,12.595,044677d1eac91d35,293603014
+ab,msvc-avx2,P,msvc,avx2,ref,malloc,0,1,64.00,8,0.2000,256,1.0000,42.2672,21.8149,12.597,044677d1eac91d35,293603014
+ab,msvc-avx2,E,msvc,avx2,ref,malloc,19,0,64.00,8,0.2000,256,1.0000,82.4241,29.2847,24.564,044677d1eac91d35,293603014
+ab,msvc-avx2,any,msvc,avx2,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,21.3166,21.4850,6.353,044677d1eac91d35,293603014
+ab,msvc-avx2,P,msvc,avx2,hoisted,malloc,0,1,64.00,8,0.2000,256,1.0000,21.5126,21.6221,6.411,044677d1eac91d35,293603014
+ab,msvc-avx2,E,msvc,avx2,hoisted,malloc,19,0,64.00,8,0.2000,256,1.0000,34.6571,29.6775,10.329,044677d1eac91d35,293603014
+ab,clang-cl,any,clang-cl,sse2,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,18.1309,18.2336,5.403,044677d1eac91d35,293603014
+ab,clang-cl,P,clang-cl,sse2,ref,malloc,0,1,64.00,8,0.2000,256,1.0000,18.1286,17.9999,5.403,044677d1eac91d35,293603014
+ab,clang-cl,E,clang-cl,sse2,ref,malloc,19,0,64.00,8,0.2000,256,1.0000,29.0322,24.8947,8.652,044677d1eac91d35,293603014
+ab,clang-cl,any,clang-cl,sse2,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,18.0752,17.7203,5.387,044677d1eac91d35,293603014
+ab,clang-cl,P,clang-cl,sse2,hoisted,malloc,0,1,64.00,8,0.2000,256,1.0000,18.2619,17.6650,5.442,044677d1eac91d35,293603014
+ab,clang-cl,E,clang-cl,sse2,hoisted,malloc,19,0,64.00,8,0.2000,256,1.0000,29.1714,24.7945,8.694,044677d1eac91d35,293603014
+ab,clang-cl-sse42,any,clang-cl,sse4.2,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,12.0421,17.6468,3.589,044677d1eac91d35,293603014
+ab,clang-cl-sse42,P,clang-cl,sse4.2,ref,malloc,0,1,64.00,8,0.2000,256,1.0000,12.1639,17.4761,3.625,044677d1eac91d35,293603014
+ab,clang-cl-sse42,E,clang-cl,sse4.2,ref,malloc,19,0,64.00,8,0.2000,256,1.0000,17.1905,24.9578,5.123,044677d1eac91d35,293603014
+ab,clang-cl-sse42,any,clang-cl,sse4.2,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,12.0550,17.3797,3.593,044677d1eac91d35,293603014
+ab,clang-cl-sse42,P,clang-cl,sse4.2,hoisted,malloc,0,1,64.00,8,0.2000,256,1.0000,12.1755,17.5694,3.629,044677d1eac91d35,293603014
+ab,clang-cl-sse42,E,clang-cl,sse4.2,hoisted,malloc,19,0,64.00,8,0.2000,256,1.0000,17.0961,24.8062,5.095,044677d1eac91d35,293603014
+ab,clang-cl-avx2,any,clang-cl,avx2,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,9.9136,17.0854,2.954,044677d1eac91d35,293603014
+ab,clang-cl-avx2,P,clang-cl,avx2,ref,malloc,0,1,64.00,8,0.2000,256,1.0000,9.9512,16.9711,2.966,044677d1eac91d35,293603014
+ab,clang-cl-avx2,E,clang-cl,avx2,ref,malloc,19,0,64.00,8,0.2000,256,1.0000,21.3359,24.8848,6.359,044677d1eac91d35,293603014
+ab,clang-cl-avx2,any,clang-cl,avx2,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,10.0233,16.8628,2.987,044677d1eac91d35,293603014
+ab,clang-cl-avx2,P,clang-cl,avx2,hoisted,malloc,0,1,64.00,8,0.2000,256,1.0000,9.9837,16.9485,2.975,044677d1eac91d35,293603014
+ab,clang-cl-avx2,E,clang-cl,avx2,hoisted,malloc,19,0,64.00,8,0.2000,256,1.0000,21.1648,24.4080,6.308,044677d1eac91d35,293603014

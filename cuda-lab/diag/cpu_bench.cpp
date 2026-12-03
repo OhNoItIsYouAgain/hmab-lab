@@ -188,6 +188,8 @@ int main(int argc, char** argv) {
     const char* isa = "avx2";
 #elif defined(__aarch64__) || defined(_M_ARM64)
     const char* isa = "arm64";
+#elif defined(__SSE4_2__)
+    const char* isa = "sse4.2";
 #else
     const char* isa = "sse2";
 #endif
