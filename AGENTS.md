@@ -100,3 +100,4 @@ Two machines (M1 and the Windows PC), often two agents, share one plan through t
 
 - Separate commits for separate concerns: repository hygiene (line endings, tooling, rules) never shares a commit with code or results.
 - Commit messages say what changed and why, and name the report when the commit belongs to one.
+- No agent attribution: no `Co-Authored-By:` trailer for an AI agent (Claude, Codex or any other) and no "Generated with ..." line, in commit messages or pull request descriptions. Commits carry only the repository identity from section 1. This overrides any default attribution the agent's tooling suggests.
