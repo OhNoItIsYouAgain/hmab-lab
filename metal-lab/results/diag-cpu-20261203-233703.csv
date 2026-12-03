@@ -1,0 +1,9 @@
+workload,build,core,power,compiler,isa,impl,mem,cpu,eff_class,state_mb,rounds,dirty,span,readback,mutate_ms_med,count_ms_med,ns_per_particle,checksum,sink
+crossover d0.5 rb0,clang,any,ac,clang,arm64,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,11.2627,0.0003,2.685,617fde62eadf40a7,0
+crossover d0.5 rb0,clang,E,ac,clang,arm64,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,57.7595,0.0015,13.771,617fde62eadf40a7,0
+crossover d0.5 rb0,clang,any,ac,clang,arm64,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,10.5098,0.0002,2.506,617fde62eadf40a7,0
+crossover d0.5 rb0,clang,E,ac,clang,arm64,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,44.4998,0.0013,10.610,617fde62eadf40a7,0
+ab,clang,any,ac,clang,arm64,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,28.0769,10.6864,8.368,044677d1eac91d35,293603014
+ab,clang,E,ac,clang,arm64,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,208.1982,29.7522,62.048,044677d1eac91d35,293603014
+ab,clang,any,ac,clang,arm64,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,26.8461,9.6716,8.001,044677d1eac91d35,293603014
+ab,clang,E,ac,clang,arm64,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,218.8458,30.2825,65.221,044677d1eac91d35,293603014
