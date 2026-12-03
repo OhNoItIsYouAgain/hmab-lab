@@ -1,0 +1,47 @@
+BUILD   := build
+COMMON  := ../common
+CXX     := clang++
+CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -fobjc-arc -I$(COMMON)
+LDFLAGS := -framework Metal -framework Foundation
+METAL   := xcrun -sdk macosx metal
+PY      := python3
+
+BIN      := $(BUILD)/hmab
+METALLIB := $(BUILD)/hmab.metallib
+PRESET   ?= ab
+PRESETS  := ab rounds state recomp dispatches
+ARGS     ?=
+
+.PHONY: all run check sweep sweep-all help clean
+
+all: $(BIN) $(METALLIB)
+
+# make run ARGS="--variant dual --upload pages --track mprotect"
+run: all
+	$(BIN) $(ARGS)
+
+$(BIN): src/main.mm $(COMMON)/hmab_spec.h | $(BUILD)
+	$(CXX) $(CXXFLAGS) src/main.mm -o $@ $(LDFLAGS)
+
+$(METALLIB): shaders/hmab.metal $(COMMON)/hmab_spec.h | $(BUILD)
+	$(METAL) -O2 -I$(COMMON) shaders/hmab.metal -o $@
+
+$(BUILD):
+	mkdir -p $@
+
+# Checksum invariant: every variant and copy policy ends in the same state.
+check: all
+	$(PY) scripts/hmab.py check
+
+# make sweep PRESET=ab|rounds|state|recomp|dispatches
+sweep: all
+	$(PY) scripts/hmab.py sweep $(PRESET)
+
+sweep-all: all
+	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p || exit 1; done
+
+help: all
+	$(BIN) --help
+
+clean:
+	rm -rf $(BUILD)

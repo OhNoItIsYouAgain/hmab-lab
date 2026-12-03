@@ -1,0 +1,76 @@
+# HMAB - protocol shared by metal-lab and nvidia-lab
+
+Heterogeneous Memory Architecture Benchmark. It does not measure GPU power; it measures the cost of CPU and GPU cooperating over one state - the problem from [wydajnosc-rekompilacji-gier.md](wydajnosc-rekompilacji-gier.md): an Xbox emulator on PC has to keep two copies of memory (RAM and VRAM) and sync them every frame.
+
+Both labs implement the same workload, the same CLI flags and the same CSV format, so results line up row by row.
+
+## Single source of truth
+
+`common/hmab_spec.h` - a C header compiled by the C++ host, Metal and CUDA (`HMAB_FN`). It holds everything that decides the values in the state: the hash, slot selection, respawn values, the CPU decision (attractor from a count) and the integration constants. Labs include the header instead of copying these functions.
+
+## Workload
+
+State: `N` particles of 32 B (`float4 pos`, `float4 vel`), split into slots of `--span` bytes.
+
+A frame is `--rounds` rounds. One round:
+
+1. **CPU mutate** - the CPU overwrites `round(dirty * slots)` slots chosen by `hmab_slot(frame, round, i)` with `hmab_spawn` values (write without read; duplicate slots write equal values).
+2. **CPU readback** - the CPU counts particles with `pos.x > 0` in the prefix `[0, readback * N)`. The result (an integer) is the decision for the GPU.
+3. **GPU integrate** - each particle takes `--work` steps: `v = fma(cen - p, DT, v) * DAMP; p = fma(v, DT, p)`, where `cen = hmab_center(count)`. Split into `--dispatches` dispatches.
+4. **Fence** - the CPU waits for the GPU before the next round (a real dependency in both directions).
+
+The frame index counts from 0 including warmup.
+
+## Variants
+
+| Variant | Lab | Mechanism |
+|---|---|---|
+| A `uma` | metal | one `MTLStorageModeShared` buffer, CPU and GPU read and write it directly |
+| B `dual` | metal | host copy + private GPU copy synced with blit copies; discrete-GPU discipline played out on UMA |
+| C `dual` | nvidia | pinned RAM (`cudaHostAlloc`) + VRAM, `cudaMemcpyAsync` both ways |
+| D `zerocopy` | nvidia | GPU reads and writes mapped pinned memory over PCIe |
+| E `gpu` | both | CPU logic (respawn, count) as GPU kernels, one sync per frame; baseline |
+
+Copy policies for `dual` (metal B and nvidia C):
+
+- `--upload full` - the whole state host->GPU every round (what the emulator does: "copy 32 MB").
+- `--upload spans` - only the written slots, sorted and merged into contiguous ranges; one copy command per range.
+- `--upload pages` - `--page`-sized pages containing writes; `--track soft` derives them from the slot list, `--track mprotect` catches write faults like a recompiler (pages protected `PROT_READ`, a SIGBUS/SIGSEGV handler marks the page and lifts the protection, after the round protection goes back on the dirty pages).
+- `--download full|readback` - the whole state or only the readback prefix from GPU to host.
+
+Coherence rule: `full` and `pages` also copy bytes the CPU did not write, so they require `--download full`. The program rejects other combinations with exit code 2.
+
+## Invariant
+
+Within one lab, every variant and every copy policy with the same parameters ends with an identical checksum (FNV-1a 64 over the state bytes). All values come from hashes through exact float operations, and the only floating-point code (integrate) is the same kernel. Different workloads must give different checksums (the state must not stand still). `make check` verifies this.
+
+Bit equality across labs is not required: Metal compiles with fast-math by default and CUDA has its own fma contraction rules. [UNVERIFIED] whether they come out equal - worth comparing.
+
+## CSV
+
+One row per run (`--csv`, header with `--csv-header`):
+
+```
+chip,variant,upload,download,track,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,
+frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum
+```
+
+Times in ms, averaged per frame (except the frame time median and p95):
+
+- `cpu_ms` - mutate + readback (including page fault handling under mprotect),
+- `track_ms` - computing ranges to copy + re-arming protection,
+- `encode_ms` - building the command buffer (the equivalent of command list translation),
+- `wait_ms` - from commit to completion, `gpu_ms` - GPU busy time from timestamps,
+- `up_mb`, `down_mb`, `copy_cmds`, `faults` - traffic and operation counts per frame.
+
+`retained` in sweep tables = variant E frame time / variant frame time for the same workload. It compares architectures of different power: how much each loses to CPU-GPU cooperation relative to its own baseline.
+
+## Presets (`make sweep PRESET=...`)
+
+| Preset | Question |
+|---|---|
+| `ab` | the cost of keeping two copies on the same machine, every policy |
+| `rounds` | how performance drops with CPU<->GPU exchange frequency |
+| `state` | how it drops with shared state size |
+| `recomp` | numbers from the recomp report: 32 MB state, ~6 MB changed in ~700 blocks, 8000 dispatches |
+| `dispatches` | the cost of command count alone at the same work |

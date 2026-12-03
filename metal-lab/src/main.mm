@@ -1,0 +1,638 @@
+// HMAB metal-lab: CPU and GPU ping-pong over one shared simulation state on
+// Apple Silicon. Variants (see ../docs/hmab-protocol.md):
+//   uma  - A: one MTLStorageModeShared buffer, CPU and GPU touch it directly
+//   dual - B: discrete-GPU discipline emulated on UMA: host copy + private GPU
+//          copy kept in sync by blit copies (full, dirty spans or dirty pages)
+//   gpu  - E: CPU logic moved to GPU kernels, one sync per frame (baseline)
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include <mach-o/dyld.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+
+#include "hmab_spec.h"
+
+struct Particle {
+    float pos[4];
+    float vel[4];
+};
+static_assert(sizeof(Particle) == HMAB_PARTICLE_BYTES, "particle layout must match the spec");
+
+enum class Variant { Uma, Dual, Gpu };
+enum class Upload { Full, Spans, Pages };
+enum class Download { Full, Readback };
+enum class Track { Soft, Mprotect };
+
+static const char* kVariantNames[] = {"uma", "dual", "gpu"};
+static const char* kUploadNames[] = {"full", "spans", "pages"};
+static const char* kDownloadNames[] = {"full", "readback"};
+static const char* kTrackNames[] = {"soft", "mprotect"};
+
+static constexpr size_t kMB = 1024 * 1024;
+static constexpr NSUInteger kThreadgroup = 256;
+
+struct Config {
+    Variant variant = Variant::Uma;
+    Upload upload = Upload::Full;
+    Download download = Download::Full;
+    Track track = Track::Soft;
+    double state_mb = 64;
+    int rounds = 8;
+    int work = 16;
+    double dirty = 0.2;
+    size_t span = 256;
+    double readback = 1.0;
+    size_t page = 16384;
+    int dispatches = 1;
+    int frames = 60;
+    int warmup = 10;
+    bool csv = false;
+    bool csv_header = false;
+    std::string metallib;
+};
+
+// Derived sizes; the state is a whole number of span-aligned slots.
+struct Shape {
+    uint32_t span_particles;
+    uint32_t slots;
+    uint32_t particles;
+    size_t bytes;
+    uint32_t spans;     // spans written per round
+    uint32_t readback;  // readback prefix in particles
+};
+
+struct FrameStats {
+    double frame_ms = 0, cpu_ms = 0, track_ms = 0, encode_ms = 0, wait_ms = 0, gpu_ms = 0;
+    double up_bytes = 0, down_bytes = 0, copy_cmds = 0, faults = 0;
+};
+
+struct Range {
+    size_t offset;
+    size_t length;
+};
+
+using Clock = std::chrono::steady_clock;
+static double ms_since(Clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
+}
+
+[[noreturn]] static void die(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "hmab: ");
+    vfprintf(stderr, fmt, ap);
+    fprintf(stderr, "\n");
+    va_end(ap);
+    exit(2);
+}
+
+static void usage() {
+    printf(
+        "usage: hmab [options]\n"
+        "  --variant uma|dual|gpu   A: shared buffer, B: host+private copies, E: GPU only (default uma)\n"
+        "  --state-mb N             shared simulation state size (default 64)\n"
+        "  --rounds N               CPU<->GPU exchanges per frame (default 8)\n"
+        "  --work N                 GPU integration steps per particle (default 16)\n"
+        "  --dirty F                fraction of state the CPU rewrites per round, 0..1 (default 0.2)\n"
+        "  --span BYTES             size of one CPU write span, multiple of 32 (default 256)\n"
+        "  --readback F             fraction of state the CPU reads back per round, 0..1 (default 1)\n"
+        "  --dispatches N           GPU dispatches the integration is split into (default 1)\n"
+        "  --frames N --warmup N    measured and warmup frames (default 60, 10)\n"
+        "dual only:\n"
+        "  --upload full|spans|pages   host->GPU copy policy (default full)\n"
+        "  --download full|readback    GPU->host copy policy (default full)\n"
+        "  --track soft|mprotect       dirty page detection for --upload pages (default soft)\n"
+        "  --page BYTES                tracking page, multiple of the OS page (default 16384)\n"
+        "output:\n"
+        "  --csv [--csv-header]     one CSV row instead of the human summary\n"
+        "  --metallib PATH          shader library (default: next to the binary)\n");
+}
+
+template <typename E, size_t N>
+static E parse_enum(const char* flag, const char* v, const char* (&names)[N]) {
+    for (size_t i = 0; i < N; ++i)
+        if (strcmp(v, names[i]) == 0) return static_cast<E>(i);
+    die("%s: unknown value '%s'", flag, v);
+}
+
+static Config parse_args(int argc, char** argv) {
+    Config c;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        auto val = [&]() -> const char* {
+            if (i + 1 >= argc) die("%s needs a value", a.c_str());
+            return argv[++i];
+        };
+        if (a == "-h" || a == "--help") { usage(); exit(0); }
+        else if (a == "--variant") c.variant = parse_enum<Variant>("--variant", val(), kVariantNames);
+        else if (a == "--upload") c.upload = parse_enum<Upload>("--upload", val(), kUploadNames);
+        else if (a == "--download") c.download = parse_enum<Download>("--download", val(), kDownloadNames);
+        else if (a == "--track") c.track = parse_enum<Track>("--track", val(), kTrackNames);
+        else if (a == "--state-mb") c.state_mb = atof(val());
+        else if (a == "--rounds") c.rounds = atoi(val());
+        else if (a == "--work") c.work = atoi(val());
+        else if (a == "--dirty") c.dirty = atof(val());
+        else if (a == "--span") c.span = strtoull(val(), nullptr, 10);
+        else if (a == "--readback") c.readback = atof(val());
+        else if (a == "--page") c.page = strtoull(val(), nullptr, 10);
+        else if (a == "--dispatches") c.dispatches = atoi(val());
+        else if (a == "--frames") c.frames = atoi(val());
+        else if (a == "--warmup") c.warmup = atoi(val());
+        else if (a == "--csv") c.csv = true;
+        else if (a == "--csv-header") c.csv_header = true;
+        else if (a == "--metallib") c.metallib = val();
+        else die("unknown option '%s' (see --help)", a.c_str());
+    }
+    size_t os_page = (size_t)getpagesize();
+    if (c.span < HMAB_PARTICLE_BYTES || c.span % HMAB_PARTICLE_BYTES) die("--span must be a multiple of %d", HMAB_PARTICLE_BYTES);
+    if (c.state_mb * kMB < c.span) die("--state-mb is smaller than one span");
+    if (c.dirty < 0 || c.dirty > 1) die("--dirty must be in 0..1");
+    if (c.readback < 0 || c.readback > 1) die("--readback must be in 0..1");
+    if (c.rounds < 1 || c.frames < 1 || c.warmup < 0 || c.work < 0 || c.dispatches < 1) die("rounds, frames, dispatches >= 1; warmup, work >= 0");
+    if (c.page < os_page || c.page % os_page) die("--page must be a multiple of the OS page (%zu)", os_page);
+    if (c.variant == Variant::Dual) {
+        // A full or page-granular upload copies bytes the CPU did not write; they
+        // are current on the host only if the whole state came back from the GPU.
+        if (c.upload != Upload::Spans && c.download != Download::Full)
+            die("--upload %s needs --download full (otherwise stale host bytes overwrite GPU results)", kUploadNames[(int)c.upload]);
+        if (c.track == Track::Mprotect && c.upload != Upload::Pages) die("--track mprotect needs --upload pages");
+    }
+    return c;
+}
+
+static Shape make_shape(const Config& c) {
+    Shape s{};
+    s.span_particles = (uint32_t)(c.span / HMAB_PARTICLE_BYTES);
+    s.slots = (uint32_t)((size_t)(c.state_mb * kMB) / c.span);
+    s.particles = s.slots * s.span_particles;
+    s.bytes = (size_t)s.particles * HMAB_PARTICLE_BYTES;
+    s.spans = (uint32_t)llround(c.dirty * s.slots);
+    s.readback = (uint32_t)llround(c.readback * s.particles);
+    if ((uint32_t)c.dispatches > s.particles) die("--dispatches exceeds particle count");
+    return s;
+}
+
+// ---- CPU half of the contract ---------------------------------------------
+
+static void cpu_init(Particle* st, uint32_t n) {
+    for (uint32_t p = 0; p < n; ++p)
+        for (uint32_t k = 0; k < 4; ++k) {
+            st[p].pos[k] = hmab_spawn(p, HMAB_INIT_FRAME, 0, k);
+            st[p].vel[k] = hmab_spawn(p, HMAB_INIT_FRAME, 0, k + 4);
+        }
+}
+
+static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, std::vector<uint32_t>& slots) {
+    slots.resize(sh.spans);
+    for (uint32_t i = 0; i < sh.spans; ++i) {
+        uint32_t slot = hmab_slot(f, r, i, sh.slots);
+        slots[i] = slot;
+        uint32_t p0 = slot * sh.span_particles;
+        for (uint32_t j = 0; j < sh.span_particles; ++j) {
+            Particle& q = st[p0 + j];
+            for (uint32_t k = 0; k < 4; ++k) {
+                q.pos[k] = hmab_spawn(p0 + j, f, r, k);
+                q.vel[k] = hmab_spawn(p0 + j, f, r, k + 4);
+            }
+        }
+    }
+}
+
+static uint32_t cpu_count(const Particle* st, uint32_t n) {
+    uint32_t c = 0;
+    for (uint32_t p = 0; p < n; ++p) c += st[p].pos[0] > 0.0f;
+    return c;
+}
+
+static uint64_t fnv1a(const void* data, size_t len) {
+    const uint8_t* b = (const uint8_t*)data;
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < len; ++i) h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
+
+// ---- write-fault dirty tracking (what a recompiler does for guest memory) ---
+
+static uint8_t* g_track_base = nullptr;
+static size_t g_track_len = 0;
+static size_t g_track_page = 0;
+static uint8_t* g_dirty_pages = nullptr;
+static volatile uint64_t g_faults = 0;
+static struct sigaction g_prev_segv, g_prev_bus;
+
+static void on_write_fault(int sig, siginfo_t* si, void* uc) {
+    uint8_t* a = (uint8_t*)si->si_addr;
+    if (a >= g_track_base && a < g_track_base + g_track_len) {
+        size_t pg = (size_t)(a - g_track_base) / g_track_page;
+        g_dirty_pages[pg] = 1;
+        mprotect(g_track_base + pg * g_track_page, g_track_page, PROT_READ | PROT_WRITE);
+        g_faults = g_faults + 1;
+        return;
+    }
+    struct sigaction* prev = sig == SIGBUS ? &g_prev_bus : &g_prev_segv;
+    if (prev->sa_flags & SA_SIGINFO) prev->sa_sigaction(sig, si, uc);
+    else { sigaction(sig, prev, nullptr); }  // re-fault into the default action
+}
+
+static void install_fault_tracking(uint8_t* base, size_t len, size_t page, uint8_t* dirty) {
+    g_track_base = base;
+    g_track_len = len;
+    g_track_page = page;
+    g_dirty_pages = dirty;
+    struct sigaction sa {};
+    sa.sa_sigaction = on_write_fault;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, &g_prev_segv);
+    sigaction(SIGBUS, &sa, &g_prev_bus);
+}
+
+// Runs of set bytes in a page bitmap -> byte ranges clipped to the state size.
+static void page_runs(const std::vector<uint8_t>& bits, size_t page, size_t limit, std::vector<Range>& out) {
+    out.clear();
+    size_t n = bits.size();
+    for (size_t i = 0; i < n;) {
+        if (!bits[i]) { ++i; continue; }
+        size_t j = i;
+        while (j < n && bits[j]) ++j;
+        size_t off = i * page;
+        out.push_back({off, std::min(j * page, limit) - off});
+        i = j;
+    }
+}
+
+// ---- Metal ------------------------------------------------------------------
+
+struct Gpu {
+    id<MTLDevice> device;
+    id<MTLCommandQueue> queue;
+    id<MTLComputePipelineState> integrate, spawn, count;
+};
+
+static std::string default_metallib() {
+    char path[4096];
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) != 0) die("executable path too long");
+    std::string p = path;
+    return p.substr(0, p.find_last_of('/')) + "/hmab.metallib";
+}
+
+static id<MTLComputePipelineState> make_pipeline(id<MTLDevice> dev, id<MTLLibrary> lib, NSString* name) {
+    id<MTLFunction> fn = [lib newFunctionWithName:name];
+    if (!fn) die("kernel %s missing in metallib", name.UTF8String);
+    NSError* err = nil;
+    id<MTLComputePipelineState> ps = [dev newComputePipelineStateWithFunction:fn error:&err];
+    if (!ps) die("pipeline %s: %s", name.UTF8String, err.localizedDescription.UTF8String);
+    return ps;
+}
+
+static Gpu make_gpu(const Config& c) {
+    Gpu g;
+    g.device = MTLCreateSystemDefaultDevice();
+    if (!g.device) die("no Metal device");
+    g.queue = [g.device newCommandQueue];
+    std::string path = c.metallib.empty() ? default_metallib() : c.metallib;
+    NSError* err = nil;
+    id<MTLLibrary> lib = [g.device newLibraryWithURL:[NSURL fileURLWithPath:@(path.c_str())] error:&err];
+    if (!lib) die("metallib %s: %s", path.c_str(), err.localizedDescription.UTF8String);
+    g.integrate = make_pipeline(g.device, lib, @"integrate");
+    g.spawn = make_pipeline(g.device, lib, @"spawn");
+    g.count = make_pipeline(g.device, lib, @"count_positive");
+    return g;
+}
+
+static void dispatch(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> ps, NSUInteger threads) {
+    NSUInteger tg = std::min<NSUInteger>(kThreadgroup, ps.maxTotalThreadsPerThreadgroup);
+    [enc dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+}
+
+// Integration split into cfg.dispatches equal ranges; `count` must already be bound at index 1.
+static void encode_integrate(id<MTLComputeCommandEncoder> enc, const Gpu& g, id<MTLBuffer> state, const Shape& sh, const Config& c) {
+    [enc setComputePipelineState:g.integrate];
+    [enc setBuffer:state offset:0 atIndex:0];
+    for (int d = 0; d < c.dispatches; ++d) {
+        uint32_t lo = (uint32_t)((uint64_t)sh.particles * d / c.dispatches);
+        uint32_t hi = (uint32_t)((uint64_t)sh.particles * (d + 1) / c.dispatches);
+        HmabIntegrateParams prm{lo, hi - lo, (uint32_t)c.work, 0};
+        [enc setBytes:&prm length:sizeof(prm) atIndex:2];
+        dispatch(enc, g.integrate, hi - lo);
+    }
+}
+
+static double gpu_ms(id<MTLCommandBuffer> cb) {
+    if (cb.status != MTLCommandBufferStatusCompleted)
+        die("command buffer failed: %s", cb.error.localizedDescription.UTF8String);
+    return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+}
+
+static void commit_and_wait(id<MTLCommandBuffer> cb, FrameStats& s) {
+    auto t = Clock::now();
+    [cb commit];
+    [cb waitUntilCompleted];
+    s.wait_ms += ms_since(t);
+    s.gpu_ms += gpu_ms(cb);
+}
+
+static void blit_copy(id<MTLCommandQueue> q, id<MTLBuffer> src, id<MTLBuffer> dst, size_t bytes) {
+    id<MTLCommandBuffer> cb = [q commandBuffer];
+    id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+    [b copyFromBuffer:src sourceOffset:0 toBuffer:dst destinationOffset:0 size:bytes];
+    [b endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    gpu_ms(cb);
+}
+
+// ---- variants -----------------------------------------------------------------
+
+struct Run {
+    const Config& c;
+    const Shape& sh;
+    Gpu& g;
+    std::vector<uint32_t> slots;
+    std::vector<Range> ranges;
+    std::vector<uint8_t> page_bits;
+
+    // uma: one shared buffer
+    id<MTLBuffer> shared = nil;
+    // dual: host copy (page-aligned, wrapped without copy) + private GPU copy
+    uint8_t* host_mem = nullptr;
+    size_t host_len = 0;
+    id<MTLBuffer> host = nil, priv = nil;
+    // gpu: private state + per-round counters
+    id<MTLBuffer> counters = nil;
+
+    Run(const Config& c_, const Shape& sh_, Gpu& g_) : c(c_), sh(sh_), g(g_) {}
+
+    void setup() {
+        id<MTLBuffer> staging = [g.device newBufferWithLength:sh.bytes options:MTLResourceStorageModeShared];
+        cpu_init((Particle*)staging.contents, sh.particles);
+        switch (c.variant) {
+            case Variant::Uma:
+                shared = staging;
+                break;
+            case Variant::Dual: {
+                size_t os_page = (size_t)getpagesize();
+                host_len = (sh.bytes + os_page - 1) / os_page * os_page;
+                void* mem = mmap(nullptr, host_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+                if (mem == MAP_FAILED) die("mmap %zu bytes failed", host_len);
+                host_mem = (uint8_t*)mem;
+                memcpy(host_mem, staging.contents, sh.bytes);
+                host = [g.device newBufferWithBytesNoCopy:host_mem length:host_len options:MTLResourceStorageModeShared deallocator:nil];
+                if (!host) die("newBufferWithBytesNoCopy failed");
+                priv = [g.device newBufferWithLength:sh.bytes options:MTLResourceStorageModePrivate];
+                blit_copy(g.queue, host, priv, sh.bytes);
+                page_bits.assign((sh.bytes + c.page - 1) / c.page, 0);
+                if (c.track == Track::Mprotect) {
+                    install_fault_tracking(host_mem, sh.bytes, c.page, page_bits.data());
+                    protect_all();
+                }
+                break;
+            }
+            case Variant::Gpu:
+                priv = [g.device newBufferWithLength:sh.bytes options:MTLResourceStorageModePrivate];
+                blit_copy(g.queue, staging, priv, sh.bytes);
+                counters = [g.device newBufferWithLength:sizeof(uint32_t) * c.rounds options:MTLResourceStorageModeShared];
+                break;
+        }
+    }
+
+    void protect_all() {
+        if (mprotect(host_mem, page_bits.size() * c.page, PROT_READ) != 0) die("mprotect: %s", strerror(errno));
+    }
+
+    void frame(uint32_t f, FrameStats& s) {
+        if (c.variant == Variant::Gpu) return gpu_frame(f, s);
+        for (int r = 0; r < c.rounds; ++r) {
+            @autoreleasepool {
+                if (c.variant == Variant::Uma) uma_round(f, (uint32_t)r, s);
+                else dual_round(f, (uint32_t)r, s);
+            }
+        }
+    }
+
+    void uma_round(uint32_t f, uint32_t r, FrameStats& s) {
+        auto t = Clock::now();
+        Particle* st = (Particle*)shared.contents;
+        cpu_mutate(st, sh, f, r, slots);
+        uint32_t count = cpu_count(st, sh.readback);
+        s.cpu_ms += ms_since(t);
+
+        t = Clock::now();
+        id<MTLCommandBuffer> cb = [g.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setBytes:&count length:sizeof(count) atIndex:1];
+        encode_integrate(enc, g, shared, sh, c);
+        [enc endEncoding];
+        s.encode_ms += ms_since(t);
+        commit_and_wait(cb, s);
+    }
+
+    void upload_ranges(FrameStats& s) {
+        ranges.clear();
+        switch (c.upload) {
+            case Upload::Full:
+                ranges.push_back({0, sh.bytes});
+                break;
+            case Upload::Spans: {
+                std::sort(slots.begin(), slots.end());
+                slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+                for (size_t i = 0; i < slots.size();) {
+                    size_t j = i + 1;
+                    while (j < slots.size() && slots[j] == slots[j - 1] + 1) ++j;
+                    ranges.push_back({(size_t)slots[i] * c.span, (j - i) * c.span});
+                    i = j;
+                }
+                break;
+            }
+            case Upload::Pages:
+                if (c.track == Track::Soft) {
+                    for (uint32_t slot : slots) {
+                        size_t lo = (size_t)slot * c.span, hi = lo + c.span - 1;
+                        for (size_t pg = lo / c.page; pg <= hi / c.page; ++pg) page_bits[pg] = 1;
+                    }
+                }
+                page_runs(page_bits, c.page, sh.bytes, ranges);
+                break;
+        }
+        for (const Range& rg : ranges) s.up_bytes += rg.length;
+    }
+
+    // Clear the dirty page set; under mprotect re-arm exactly the pages that faulted.
+    void rearm_pages() {
+        if (c.upload != Upload::Pages) return;
+        if (c.track == Track::Mprotect)
+            for (const Range& rg : ranges)
+                if (mprotect(host_mem + rg.offset, (rg.length + c.page - 1) / c.page * c.page, PROT_READ) != 0)
+                    die("mprotect: %s", strerror(errno));
+        std::fill(page_bits.begin(), page_bits.end(), 0);
+    }
+
+    void dual_round(uint32_t f, uint32_t r, FrameStats& s) {
+        uint64_t faults0 = g_faults;
+        auto t = Clock::now();
+        Particle* st = (Particle*)host_mem;
+        cpu_mutate(st, sh, f, r, slots);
+        uint32_t count = cpu_count(st, sh.readback);
+        s.cpu_ms += ms_since(t);
+        s.faults += (double)(g_faults - faults0);
+
+        t = Clock::now();
+        upload_ranges(s);
+        s.track_ms += ms_since(t);
+
+        t = Clock::now();
+        id<MTLCommandBuffer> cb = [g.queue commandBuffer];
+        if (!ranges.empty()) {
+            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+            for (const Range& rg : ranges)
+                [b copyFromBuffer:host sourceOffset:rg.offset toBuffer:priv destinationOffset:rg.offset size:rg.length];
+            [b endEncoding];
+        }
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setBytes:&count length:sizeof(count) atIndex:1];
+        encode_integrate(enc, g, priv, sh, c);
+        [enc endEncoding];
+        size_t down = c.download == Download::Full ? sh.bytes : (size_t)sh.readback * HMAB_PARTICLE_BYTES;
+        if (down) {
+            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+            [b copyFromBuffer:priv sourceOffset:0 toBuffer:host destinationOffset:0 size:down];
+            [b endEncoding];
+        }
+        s.encode_ms += ms_since(t);
+        s.copy_cmds += (double)ranges.size() + (down ? 1 : 0);
+        s.down_bytes += (double)down;
+        commit_and_wait(cb, s);
+
+        t = Clock::now();
+        rearm_pages();
+        s.track_ms += ms_since(t);
+    }
+
+    void gpu_frame(uint32_t f, FrameStats& s) {
+        @autoreleasepool {
+            auto t = Clock::now();
+            id<MTLCommandBuffer> cb = [g.queue commandBuffer];
+            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+            [b fillBuffer:counters range:NSMakeRange(0, counters.length) value:0];
+            [b endEncoding];
+            // Serial dispatch order inside each encoder keeps spawn -> count -> integrate.
+            for (int r = 0; r < c.rounds; ++r) {
+                id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+                if (sh.spans) {
+                    HmabSpawnParams prm{f, (uint32_t)r, sh.spans, sh.span_particles, sh.slots, 0, 0, 0};
+                    [enc setComputePipelineState:g.spawn];
+                    [enc setBuffer:priv offset:0 atIndex:0];
+                    [enc setBytes:&prm length:sizeof(prm) atIndex:1];
+                    dispatch(enc, g.spawn, (NSUInteger)sh.spans * sh.span_particles);
+                }
+                if (sh.readback) {
+                    [enc setComputePipelineState:g.count];
+                    [enc setBuffer:priv offset:0 atIndex:0];
+                    [enc setBuffer:counters offset:sizeof(uint32_t) * r atIndex:1];
+                    [enc setBytes:&sh.readback length:sizeof(uint32_t) atIndex:2];
+                    dispatch(enc, g.count, sh.readback);
+                }
+                [enc setBuffer:counters offset:sizeof(uint32_t) * r atIndex:1];
+                encode_integrate(enc, g, priv, sh, c);
+                [enc endEncoding];
+            }
+            s.encode_ms += ms_since(t);
+            commit_and_wait(cb, s);
+        }
+    }
+
+    uint64_t checksum() {
+        if (c.variant == Variant::Uma) return fnv1a(shared.contents, sh.bytes);
+        id<MTLBuffer> out = [g.device newBufferWithLength:sh.bytes options:MTLResourceStorageModeShared];
+        blit_copy(g.queue, priv, out, sh.bytes);
+        return fnv1a(out.contents, sh.bytes);
+    }
+};
+
+// ---- reporting ----------------------------------------------------------------
+
+static double percentile(std::vector<double> v, double q) {
+    std::sort(v.begin(), v.end());
+    size_t i = (size_t)std::min<double>(v.size() - 1, std::floor(q * (v.size() - 1) + 0.5));
+    return v[i];
+}
+
+static std::string chip_name() {
+    char buf[256];
+    size_t len = sizeof(buf);
+    if (sysctlbyname("machdep.cpu.brand_string", buf, &len, nullptr, 0) != 0) return "unknown";
+    return buf;
+}
+
+int main(int argc, char** argv) {
+    @autoreleasepool {
+        Config c = parse_args(argc, argv);
+        Shape sh = make_shape(c);
+        Gpu g = make_gpu(c);
+        Run run(c, sh, g);
+        run.setup();
+
+        std::vector<FrameStats> frames;
+        frames.reserve(c.frames);
+        for (int f = 0; f < c.warmup + c.frames; ++f) {
+            FrameStats s;
+            auto t = Clock::now();
+            run.frame((uint32_t)f, s);
+            s.frame_ms = ms_since(t);
+            if (f >= c.warmup) frames.push_back(s);
+        }
+        uint64_t sum = run.checksum();
+
+        std::vector<double> ft;
+        FrameStats m;
+        for (const FrameStats& s : frames) {
+            ft.push_back(s.frame_ms);
+            m.cpu_ms += s.cpu_ms; m.track_ms += s.track_ms; m.encode_ms += s.encode_ms;
+            m.wait_ms += s.wait_ms; m.gpu_ms += s.gpu_ms; m.up_bytes += s.up_bytes;
+            m.down_bytes += s.down_bytes; m.copy_cmds += s.copy_cmds; m.faults += s.faults;
+        }
+        double n = (double)frames.size();
+        double med = percentile(ft, 0.5), p95 = percentile(ft, 0.95);
+        bool dual = c.variant == Variant::Dual;
+        const char* up = dual ? kUploadNames[(int)c.upload] : "-";
+        const char* down = dual ? kDownloadNames[(int)c.download] : "-";
+        const char* track = dual && c.upload == Upload::Pages ? kTrackNames[(int)c.track] : "-";
+
+        if (c.csv) {
+            if (c.csv_header)
+                printf("chip,variant,upload,download,track,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
+                       "frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum\n");
+            printf("%s,%s,%s,%s,%s,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
+                   chip_name().c_str(), kVariantNames[(int)c.variant], up, down, track, (double)sh.bytes / kMB, c.rounds, c.work,
+                   c.dirty, c.span, c.readback, c.page, c.dispatches, c.frames, med, p95, 1000.0 / med, m.cpu_ms / n,
+                   m.track_ms / n, m.encode_ms / n, m.wait_ms / n, m.gpu_ms / n, m.up_bytes / n / kMB, m.down_bytes / n / kMB,
+                   m.copy_cmds / n, m.faults / n, (unsigned long long)sum);
+        } else {
+            printf("HMAB metal-lab  %s  %s  variant=%s upload=%s download=%s track=%s\n", chip_name().c_str(),
+                   g.device.name.UTF8String, kVariantNames[(int)c.variant], up, down, track);
+            printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
+                   (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);
+            printf("frame    median %.3f ms  p95 %.3f ms  (%.1f fps, %d frames)\n", med, p95, 1000.0 / med, c.frames);
+            printf("per frame: cpu %.3f  track %.3f  encode %.3f  wait %.3f (gpu busy %.3f) ms\n", m.cpu_ms / n,
+                   m.track_ms / n, m.encode_ms / n, m.wait_ms / n, m.gpu_ms / n);
+            if (dual)
+                printf("traffic per frame: up %.2f MB  down %.2f MB  copy cmds %.0f  write faults %.0f\n",
+                       m.up_bytes / n / kMB, m.down_bytes / n / kMB, m.copy_cmds / n, m.faults / n);
+            printf("checksum %016llx\n", (unsigned long long)sum);
+        }
+    }
+    return 0;
+}

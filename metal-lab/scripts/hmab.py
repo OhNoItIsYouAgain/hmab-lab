@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""HMAB metal-lab driver (standard library only).
+
+  hmab.py check            checksum invariant across all variants and copy policies
+  hmab.py sweep PRESET     run a preset grid, write results/<preset>-<stamp>.csv, print a table
+"""
+import csv
+import io
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN = ROOT / "build" / "hmab"
+RESULTS = ROOT / "results"
+
+# Every way of running one workload on this machine; all must agree bit for bit.
+VARIANTS = {
+    "A uma": ["--variant", "uma"],
+    "B dual full": ["--variant", "dual", "--upload", "full", "--download", "full"],
+    "B dual spans": ["--variant", "dual", "--upload", "spans", "--download", "readback"],
+    "B dual pages": ["--variant", "dual", "--upload", "pages", "--download", "full"],
+    "B dual mprotect": ["--variant", "dual", "--upload", "pages", "--download", "full", "--track", "mprotect"],
+    "E gpu": ["--variant", "gpu"],
+}
+
+CHECK_CASES = [
+    ["--dirty", "0.2", "--span", "256", "--readback", "1.0"],
+    ["--dirty", "0.05", "--span", "4096", "--readback", "0.3", "--dispatches", "7"],
+    ["--dirty", "0.0", "--span", "32", "--readback", "0.0"],
+    ["--dirty", "1.0", "--span", "65536", "--readback", "0.5", "--rounds", "1"],
+]
+
+
+def run(args):
+    out = subprocess.run([str(BIN), "--csv", "--csv-header", *args], capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit(f"hmab {' '.join(args)} failed:\n{out.stderr}")
+    return next(csv.DictReader(io.StringIO(out.stdout)))
+
+
+def check():
+    base = ["--state-mb", "6", "--rounds", "3", "--frames", "4", "--warmup", "1"]
+    seen = {}
+    failed = False
+    for case in CHECK_CASES:
+        sums = {name: run(base + case + v)["checksum"] for name, v in VARIANTS.items()}
+        ok = len(set(sums.values())) == 1
+        failed |= not ok
+        print(f"{'OK  ' if ok else 'FAIL'} {' '.join(case)}")
+        for name, s in sums.items():
+            print(f"       {name:16} {s}")
+        seen[" ".join(case)] = next(iter(sums.values()))
+    # A frozen state would satisfy the invariant trivially; cases must diverge.
+    if len(set(seen.values())) != len(seen):
+        print("FAIL different workloads produced the same state")
+        failed = True
+    sys.exit(1 if failed else 0)
+
+
+def grid(common, axis, values, variants):
+    return [(name, common + [axis, str(val)] + VARIANTS[name]) for val in values for name in variants]
+
+
+MAIN = ["A uma", "B dual full", "B dual spans", "E gpu"]
+PRESETS = {
+    # A vs B on one machine: the cost of keeping two copies, every policy.
+    "ab": [(n, ["--state-mb", "64", "--rounds", "8"] + v) for n, v in VARIANTS.items()],
+    # Degradation with exchange frequency (performance retained vs own GPU-only baseline).
+    "rounds": grid(["--state-mb", "32"], "--rounds", [1, 2, 4, 8, 16, 32], MAIN),
+    # State size at fixed exchange frequency.
+    "state": grid(["--rounds", "8"], "--state-mb", [8, 16, 32, 64, 128, 256, 512], MAIN),
+    # Numbers from the recomp report: 32 MB mirrored, ~6 MB dirty in ~700 blocks, 8k+ draws.
+    "recomp": [(n, ["--state-mb", "32", "--rounds", "1", "--dirty", "0.1875", "--span", "8192",
+                    "--readback", "1.0", "--dispatches", "8000"] + VARIANTS[n])
+               for n in VARIANTS],
+    # Command count alone: same work split into more dispatches.
+    "dispatches": grid(["--state-mb", "32", "--rounds", "4"], "--dispatches", [1, 100, 1000, 4000, 16000], ["A uma", "E gpu"]),
+}
+
+COLUMNS = ["frame_ms_med", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms", "up_mb", "down_mb", "copy_cmds", "faults"]
+
+
+def sweep(preset):
+    if preset not in PRESETS:
+        sys.exit(f"unknown preset '{preset}', choose from: {', '.join(PRESETS)}")
+    RESULTS.mkdir(exist_ok=True)
+    path = RESULTS / f"{preset}-{time.strftime('%Y%m%d-%H%M%S')}.csv"
+    rows = []
+    for name, args in PRESETS[preset]:
+        row = {"label": name, **run(args)}
+        rows.append(row)
+        print(f"  {name:16} {' '.join(args)}  ->  {float(row['frame_ms_med']):.3f} ms", flush=True)
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        w.writerows(rows)
+
+    # Retained performance: GPU-only frame time / variant frame time for the same workload.
+    def key(r):
+        return (r["state_mb"], r["rounds"], r["dirty"], r["span"], r["readback"], r["dispatches"])
+
+    base = {key(r): float(r["frame_ms_med"]) for r in rows if r["variant"] == "gpu"}
+    hdr = ["label", "state_mb", "rounds", "dispatches"] + COLUMNS + ["retained"]
+    print("\n" + " | ".join(hdr))
+    for r in rows:
+        b = base.get(key(r))
+        ret = f"{b / float(r['frame_ms_med']):.2f}" if b else "-"
+        print(" | ".join([r[h] for h in hdr[:-1]] + [ret]))
+    print(f"\nwritten {path.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "check":
+        check()
+    elif len(sys.argv) >= 3 and sys.argv[1] == "sweep":
+        sweep(sys.argv[2])
+    else:
+        sys.exit(__doc__)
