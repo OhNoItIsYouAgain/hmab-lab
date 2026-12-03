@@ -197,7 +197,7 @@ def sweep(preset, frames=60, warmup=10):
         row = {"label": name, **run(args + ["--frames", str(frames), "--warmup", str(warmup)])}
         rows.append(row)
         with path.open("a", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=list(row.keys()))
+            writer = csv.DictWriter(f, fieldnames=list(row.keys()), lineterminator="\n")
             if len(rows) == 1:
                 writer.writeheader()
             writer.writerow(row)
@@ -244,7 +244,8 @@ def metadata(path, preset, frames, warmup):
         'spec_sha256': digest(ROOT.parent / 'common' / 'hmab_spec.h'),
         'timing': 'encode overlaps device execution; gpu_ms is CUDA event elapsed interval, including submission gaps',
     }
-    path.with_suffix('.json').write_text(json.dumps(data, indent=2) + '\n')
+    with path.with_suffix('.json').open('w', newline='\n') as f:
+        f.write(json.dumps(data, indent=2) + '\n')
 
 
 if __name__ == '__main__':

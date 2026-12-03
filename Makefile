@@ -12,13 +12,17 @@ build run check sweep sweep-all help clean:
 	$(MAKE) -C $(LAB) $(subst build,all,$@) ARGS='$(ARGS)' PRESET=$(PRESET)
 
 # Run before every commit: lines added in staged changes must not match a secret pattern.
+# Git is called on its own first: if it fails (not a repository, or Windows "dubious
+# ownership"), the scan must fail too instead of reporting an empty diff as clean.
 secrets:
-	@if git diff --cached -U0 --no-color | grep -E '^\+' | grep -v -E '^\+\+\+ ' | grep -n -i -E -f $(SECRET_PATTERNS); then \
+	@diff=$$(git diff --cached -U0 --no-color) || { echo "secrets: git diff failed - cannot scan, do not commit" >&2; exit 1; }; \
+	if printf '%s\n' "$$diff" | grep -E '^\+' | grep -v -E '^\+\+\+ ' | grep -n -i -E -f $(SECRET_PATTERNS); then \
 		echo "secrets: possible secret in staged changes (lines above) - do not commit" >&2; exit 1; \
 	else echo "secrets: staged changes clean"; fi
 
 # Same patterns over every tracked file.
 secrets-all:
-	@if git ls-files -z | xargs -0 grep -n -i -E -f $(SECRET_PATTERNS); then \
+	@files=$$(git ls-files) || { echo "secrets: git ls-files failed - cannot scan" >&2; exit 1; }; \
+	if git ls-files -z | xargs -0 grep -n -i -E -f $(SECRET_PATTERNS); then \
 		echo "secrets: possible secret in tracked files (lines above)" >&2; exit 1; \
 	else echo "secrets: tracked files clean"; fi

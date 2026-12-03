@@ -1,0 +1,14 @@
+# One line-ending policy for macOS and Windows: LF in the repository and in every
+# working tree, whatever core.autocrlf says on the machine.
+* text=auto eol=lf
+
+# Windows batch files need CRLF to run.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary outputs and assets.
+*.png binary
+*.jpg binary
+*.pdf binary
+*.metallib binary
+*.exe binary

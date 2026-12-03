@@ -21,6 +21,7 @@ Shared by every agent working in this repository (Codex reads this file; `CLAUDE
 - `metal-lab` runs on macOS (Apple Silicon). `cuda-lab` runs on Windows (tested) and Linux (not run yet).
 - `common/` and `docs/hmab-protocol.md` are shared: code in `common/` must compile with clang (C++ and Metal) and with MSVC and nvcc. No POSIX-only or Windows-only API there; platform code stays in the labs.
 - Python scripts use the standard library only and `pathlib` for paths; they run with any Python 3.9+ on both systems.
+- Line endings are LF everywhere (repository and working trees), enforced by [.gitattributes](.gitattributes) regardless of `core.autocrlf`. Scripts that write files write LF themselves: `csv` writers get `lineterminator="\n"` (the default is CRLF on every OS) and text files are opened with `newline="\n"`. Never commit a whole-file line-ending rewrite together with a content change.
 - Both labs keep the same CLI flags, CSV columns and preset grids, so results can be joined row by row. A change to one is a protocol change and lands in both labs and in `docs/hmab-protocol.md` together.
 
 ## 4. Reference environments
