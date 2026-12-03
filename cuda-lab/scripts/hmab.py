@@ -162,6 +162,12 @@ def grid(common, axis, values, variants):
 
 
 MAIN = ["D zerocopy", "C dual full", "C dual spans", "E gpu"]
+# Per-block fill (DirectDough's question 2): at what dirty fraction of a 64 KiB block does copying
+# the whole block beat copying the exact ranges? Writes are spread uniformly, so --dirty is the fill
+# of every block. Both copy policies download the full state, so they differ only in the upload.
+BLOCKFILL_DIRTY = ["0.01", "0.02", "0.05", "0.1", "0.2", "0.35", "0.5", "0.75", "0.9"]
+BLOCKFILL_COMMON = ["--state-mb", "32", "--rounds", "4", "--page", "65536", "--readback", "0"]
+
 PRESETS = {
     # Same workload as Metal ab, covering C/D/E and all dual copy policies.
     "ab": [(n, ["--state-mb", "64", "--rounds", "8"] + v) for n, v in VARIANTS.items()],
@@ -181,6 +187,12 @@ PRESETS = {
                   for n in ["C dual full", "C dual spans", "D zerocopy", "E gpu"]],
     "latency": [(n, ["--state-mb", mb, "--rounds", "32", "--dirty", "0.05", "--readback", "0.05"] + VARIANTS[n])
                 for mb in ["1", "4"] for n in ["C dual spans", "D zerocopy", "E gpu"]],
+    "blockfill": [(n, BLOCKFILL_COMMON + ["--span", span, "--dirty", d] + v)
+                  for span in ["256", "4096"] for d in BLOCKFILL_DIRTY
+                  for n, v in [("C spans dl-full", ["--variant", "dual", "--upload", "spans", "--download", "full"]),
+                               ("C pages 64K", ["--variant", "dual", "--upload", "pages", "--download", "full"]),
+                               ("D zerocopy", VARIANTS["D zerocopy"]),
+                               ("E gpu", VARIANTS["E gpu"])]],
 }
 
 COLUMNS = ["frame_ms_med", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms", "up_mb", "down_mb", "copy_cmds", "faults"]

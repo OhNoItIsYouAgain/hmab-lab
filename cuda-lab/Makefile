@@ -7,7 +7,7 @@ WARMUP ?= 10
 WAIT ?= block
 # diag step: all | build | cpu | mem | gpu | pattern | sched
 STEP ?= all
-PRESETS := ab rounds state recomp dispatches crossover latency
+PRESETS := ab rounds state recomp dispatches crossover latency blockfill
 
 .PHONY: all run check sweep sweep-all diag help clean
 
