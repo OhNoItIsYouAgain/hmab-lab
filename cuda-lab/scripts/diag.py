@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Step 0 diagnosis for cuda-lab (standard library only).
+
+  diag.py build   build diag binaries into build/diag (needs the MSVC + CUDA environment)
+  diag.py cpu     CPU phase: host compiler x core class      -> results/diag-cpu-<stamp>.csv
+  diag.py mem     CPU phase: host memory kind x preceding op -> results/diag-mem-<stamp>.csv
+  diag.py gpu     integrate / streaming bandwidth, VRAM vs mapped host memory
+                                                             -> results/diag-gpu-<stamp>.csv
+  diag.py all     build + cpu + mem + gpu
+
+On Windows run it through `build.ps1 -Action diag` (or `make diag`), which loads vcvars.
+Do not run it next to a sweep: both measure the same machine.
+"""
+import csv
+import io
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hmab  # noqa: E402  (metadata helper, paths)
+
+ROOT = hmab.ROOT
+OUT = ROOT / 'build' / 'diag'
+COMMON = ROOT.parent / 'common'
+EXE = '.exe' if os.name == 'nt' else ''
+ARCH = os.environ.get('ARCH', '86')
+
+# Two CPU-phase workloads: the crossover row with the largest PC/M1 gap
+# (dirty 0.5, readback 0: no download at all) and the `ab` workload.
+CPU_WORKLOADS = {
+    'crossover d0.5 rb0': ['--state-mb', '32', '--rounds', '8', '--span', '65536', '--dirty', '0.5', '--readback', '0'],
+    'ab': ['--state-mb', '64', '--rounds', '8', '--span', '256', '--dirty', '0.2', '--readback', '1'],
+}
+
+
+def sh(args, **kw):
+    print('  $ ' + ' '.join(str(a) for a in args), flush=True)
+    subprocess.run([str(a) for a in args], check=True, **kw)
+
+
+def clang_cl():
+    found = shutil.which('clang-cl')
+    if found:
+        return found
+    vc = os.environ.get('VCINSTALLDIR')
+    for base in ([Path(vc)] if vc else []) + [Path(r'C:\BuildTools\VC')]:
+        p = base / 'Tools' / 'Llvm' / 'x64' / 'bin' / 'clang-cl.exe'
+        if p.is_file():
+            return str(p)
+    return None
+
+
+def cpu_binaries():
+    """name -> path of every cpu_bench build that exists."""
+    names = ['nvcc', 'msvc', 'msvc-avx2', 'clang-cl', 'clang-cl-avx2']
+    return {n: OUT / f'cpu_bench-{n}{EXE}' for n in names if (OUT / f'cpu_bench-{n}{EXE}').is_file()}
+
+
+def build():
+    OUT.mkdir(parents=True, exist_ok=True)
+    src = ROOT / 'diag' / 'cpu_bench.cpp'
+    inc = f'-I{COMMON}'
+    # Same host flags as the main binary (CMake Release: nvcc -Xcompiler -O2 -Ob2, /fp:precise).
+    nvcc_host = '-Xcompiler=/O2,/Ob2,/fp:precise,/EHsc'
+    sh(['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, nvcc_host, '-x', 'cu', src, '-o', OUT / f'cpu_bench-nvcc{EXE}'])
+    sh(['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, nvcc_host, ROOT / 'diag' / 'zc.cu', '-o', OUT / f'zc{EXE}'])
+    for name, extra in [('msvc', []), ('msvc-avx2', ['/arch:AVX2'])]:
+        sh(['cl', '/nologo', '/std:c++17', '/O2', '/Ob2', '/fp:precise', '/EHsc', *extra, inc, src,
+            f'/Fe{OUT / f"cpu_bench-{name}{EXE}"}', f'/Fo{OUT}\\'])
+    cc = clang_cl()
+    if not cc:
+        print('  clang-cl not found, skipping clang builds', flush=True)
+        return
+    for name, extra in [('clang-cl', []), ('clang-cl-avx2', ['/arch:AVX2'])]:
+        sh([cc, '/nologo', '/std:c++17', '/O2', '/fp:precise', '/EHsc', *extra, inc, src,
+            f'/Fe{OUT / f"cpu_bench-{name}{EXE}"}', f'/Fo{OUT}\\'])
+
+
+def rows_of(args):
+    out = subprocess.run([str(a) for a in args], capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit(f'{" ".join(map(str, args))} failed:\n{out.stderr}')
+    return list(csv.DictReader(io.StringIO(out.stdout)))
+
+
+def core_classes():
+    """(fastest logical cpu, slowest logical cpu) by EfficiencyClass; slowest None if not hybrid."""
+    exe = next(iter(cpu_binaries().values()))
+    classes = {}
+    for cpu in range(os.cpu_count() or 1):
+        row = rows_of([exe, '--header', '--cpu', cpu, '--frames', '1', '--warmup', '0', '--dirty', '0', '--state-mb', '1'])[0]
+        classes[cpu] = int(row['eff_class'])
+    hi, lo = max(classes.values()), min(classes.values())
+    p = min(c for c, v in classes.items() if v == hi)
+    e = max(c for c, v in classes.items() if v == lo) if lo != hi else None
+    print(f'  efficiency classes: {classes} -> P-core cpu {p}, E-core cpu {e}', flush=True)
+    return p, e
+
+
+def write(kind, rows, note):
+    hmab.RESULTS.mkdir(exist_ok=True)
+    path = hmab.RESULTS / f'diag-{kind}-{time.strftime("%Y%m%d-%H%M%S")}.csv'
+    with path.open('w', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator='\n')
+        w.writeheader()
+        w.writerows(rows)
+    hmab.metadata(path, f'diag-{kind}', 0, 0)
+    meta = path.with_suffix('.json')
+    import hashlib
+    import json
+    data = json.loads(meta.read_text())
+    data['note'] = note
+    data['diag_sources_sha256'] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                                   for p in sorted((ROOT / 'diag').iterdir()) if p.is_file()}
+    with meta.open('w', newline='\n') as f:
+        f.write(json.dumps(data, indent=2) + '\n')
+    print(f'written {path.relative_to(ROOT)}', flush=True)
+
+
+def cpu():
+    bins = cpu_binaries()
+    if not bins:
+        sys.exit('no cpu_bench binaries; run diag.py build first')
+    p, e = core_classes()
+    cores = [('any', None), ('P', p)] + ([('E', e)] if e is not None else [])
+    rows = []
+    for wl, args in CPU_WORKLOADS.items():
+        for name, exe in bins.items():
+            for impl in ('ref', 'hoisted'):
+                for core, cpu_id in cores:
+                    extra = ['--cpu', cpu_id] if cpu_id is not None else []
+                    row = rows_of([exe, '--header', '--frames', '30', '--warmup', '5', '--impl', impl, *args, *extra])[0]
+                    row = {'workload': wl, 'build': name, 'core': core, **row}
+                    rows.append(row)
+                    print(f"  {wl:20} {name:14} {impl:8} {core:4} mutate {float(row['mutate_ms_med']):8.3f} ms  "
+                          f"count {float(row['count_ms_med']):7.3f} ms  {row['checksum']}", flush=True)
+    for wl in CPU_WORKLOADS:
+        sums = {r['checksum'] for r in rows if r['workload'] == wl}
+        if len(sums) != 1:
+            sys.exit(f'checksum differs across builds/cores for {wl}: {sums}')
+    write('cpu', rows, 'cpu_bench: main.cu cpu_mutate/cpu_count on pageable memory, per host compiler and core class; '
+          'mutate/count are per-frame sums over rounds (medians). Checksums are equal across all rows of a workload.')
+
+
+def mem():
+    exe = OUT / f'zc{EXE}'
+    p, _ = core_classes()
+    combos = [('pageable', 'none'), ('pinned', 'none'), ('pinned', 'h2d'), ('pinned', 'd2h'),
+              ('mapped', 'none'), ('mapped', 'kernel')]
+    rows = []
+    for wl, args in CPU_WORKLOADS.items():
+        # zc picks span itself (64 KB); keep dirty/readback/size/rounds of the workload.
+        keep = []
+        for flag in ('--state-mb', '--rounds', '--dirty', '--readback'):
+            keep += [flag, args[args.index(flag) + 1]]
+        for core, cpu_id in [('any', None), ('P', p)]:
+            for m, pre in combos:
+                extra = ['--cpu', cpu_id] if cpu_id is not None else []
+                row = rows_of([exe, 'cpu', '--header', '--mem', m, '--pre', pre, *keep, *extra])[0]
+                row = {'workload': wl, 'core': core, **row}
+                rows.append(row)
+                print(f"  {wl:20} {core:4} {m:9} {pre:7} mutate {float(row['mutate_ms_med']):8.3f} ms  "
+                      f"count {float(row['count_ms_med']):7.3f} ms", flush=True)
+    write('mem', rows, 'zc cpu: CPU phase (span fixed at 64 KB) on pageable/pinned/mapped memory, after the operation '
+          'that precedes it in each variant (none, full H2D, full D2H, integrate kernel on the mapped buffer).')
+
+
+def gpu():
+    rows = rows_of([OUT / f'zc{EXE}', 'gpu', '--header'])
+    for r in rows:
+        print(f"  {r['kernel']:18} {r['mem']:7} {float(r['state_mb']):6.2f} MB  {float(r['ms_med']):9.4f} ms  {float(r['gbps']):7.2f} GB/s", flush=True)
+    write('gpu', rows, 'zc gpu: kernel/copy time (CUDA events, median of 10) over state size; gbps counts bytes read + '
+          'written by the kernel (integrate and rmw: 2x size; x8 row: 8 back-to-back launches).')
+
+
+def pattern():
+    rows = rows_of([OUT / f'zc{EXE}', 'pattern', '--header'])
+    for r in rows:
+        print(f"  {r['kernel']:16} {r['mem']:7} {float(r['state_mb']):6.2f} MB  {float(r['ms_med']):9.4f} ms  {float(r['gbps']):7.2f} GB/s", flush=True)
+    write('pattern', rows, 'zc pattern: integrate-like access patterns (one thread per 32-byte particle as two 16-byte '
+          'halves; rmw_staged moves each block\'s particles as contiguous float4 via shared memory), VRAM vs mapped.')
+
+
+# Real hmab runs where scheduling could matter: long blocking waits (D, 1 dispatch),
+# the largest CPU-phase gap (crossover dirty 0.5, readback 0) and ab C full.
+SCHED_CASES = {
+    'crossover C spans d0.5 rb0': ['--state-mb', '32', '--rounds', '8', '--span', '65536', '--dirty', '0.5', '--readback', '0',
+                                   '--variant', 'dual', '--upload', 'spans', '--download', 'readback'],
+    'ab C full': ['--state-mb', '64', '--rounds', '8', '--variant', 'dual', '--upload', 'full', '--download', 'full'],
+    'dispatches D 1': ['--state-mb', '32', '--rounds', '4', '--dispatches', '1', '--variant', 'zerocopy'],
+    'dispatches D 100': ['--state-mb', '32', '--rounds', '4', '--dispatches', '100', '--variant', 'zerocopy'],
+}
+
+
+def sched():
+    """Default scheduling vs the process pinned to P-cores at HIGH priority (no code change:
+    the affinity mask is inherited from this process, the priority class is a creation flag)."""
+    if os.name != 'nt':
+        sys.exit('sched is Windows-only')
+    import ctypes
+    p, e = core_classes()
+    exe = OUT / f'cpu_bench-msvc{EXE}'
+    pmask = 0
+    for cpu in range(os.cpu_count() or 1):
+        row = rows_of([exe, '--header', '--cpu', cpu, '--frames', '1', '--warmup', '0', '--dirty', '0', '--state-mb', '1'])[0]
+        if row['eff_class'] == rows_of([exe, '--header', '--cpu', p, '--frames', '1', '--warmup', '0', '--dirty', '0', '--state-mb', '1'])[0]['eff_class']:
+            pmask |= 1 << cpu
+    k32 = ctypes.windll.kernel32
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    proc = k32.GetCurrentProcess()
+    full, system = ctypes.c_size_t(), ctypes.c_size_t()
+    k32.GetProcessAffinityMask(ctypes.c_void_p(proc), ctypes.byref(full), ctypes.byref(system))
+    print(f'  P-core mask {pmask:#x}, default mask {full.value:#x}', flush=True)
+    rows = []
+    for mode in ('default', 'P-only+high'):
+        mask = pmask if mode != 'default' else full.value
+        if not k32.SetProcessAffinityMask(ctypes.c_void_p(proc), ctypes.c_size_t(mask)):
+            sys.exit('SetProcessAffinityMask failed')
+        flags = subprocess.HIGH_PRIORITY_CLASS if mode != 'default' else 0
+        for name, args in SCHED_CASES.items():
+            out = subprocess.run([str(hmab.BIN), '--csv', '--csv-header', '--frames', '30', '--warmup', '5', *args],
+                                 capture_output=True, text=True, creationflags=flags)
+            if out.returncode:
+                sys.exit(out.stderr)
+            r = list(csv.DictReader(io.StringIO(out.stdout)))[0]
+            rows.append({'case': name, 'mode': mode, **r})
+            print(f"  {name:28} {mode:12} frame {float(r['frame_ms_med']):8.2f} ms  cpu {float(r['cpu_ms']):7.2f}  "
+                  f"wait {float(r['wait_ms']):8.2f}  {r['checksum']}", flush=True)
+    k32.SetProcessAffinityMask(ctypes.c_void_p(proc), full)
+    write('sched', rows, 'hmab.exe, 30+5 frames: default scheduling vs process affinity limited to P-cores '
+          '(EfficiencyClass max) with HIGH_PRIORITY_CLASS. Windows 10, Balanced power plan.')
+
+
+if __name__ == '__main__':
+    cmd = sys.argv[1] if len(sys.argv) > 1 else 'all'
+    steps = {'build': [build], 'cpu': [cpu], 'mem': [mem], 'gpu': [gpu], 'pattern': [pattern], 'sched': [sched],
+             'all': [build, cpu, mem, gpu, pattern, sched]}
+    if cmd not in steps:
+        sys.exit(__doc__)
+    for step in steps[cmd]:
+        print(f'== {step.__name__}', flush=True)
+        step()

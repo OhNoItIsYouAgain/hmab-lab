@@ -1,0 +1,37 @@
+workload,build,core,compiler,isa,impl,mem,cpu,eff_class,state_mb,rounds,dirty,span,readback,mutate_ms_med,count_ms_med,ns_per_particle,checksum,sink
+crossover d0.5 rb0,nvcc,any,nvcc+msvc,sse2,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,48.6265,0.0002,11.593,617fde62eadf40a7,0
+crossover d0.5 rb0,nvcc,P,nvcc+msvc,sse2,ref,malloc,0,1,32.00,8,0.5000,65536,0.0000,48.5643,0.0002,11.579,617fde62eadf40a7,0
+crossover d0.5 rb0,nvcc,E,nvcc+msvc,sse2,ref,malloc,19,0,32.00,8,0.5000,65536,0.0000,89.6577,0.0002,21.376,617fde62eadf40a7,0
+crossover d0.5 rb0,nvcc,any,nvcc+msvc,sse2,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,21.5399,0.0001,5.136,617fde62eadf40a7,0
+crossover d0.5 rb0,nvcc,P,nvcc+msvc,sse2,hoisted,malloc,0,1,32.00,8,0.5000,65536,0.0000,21.5386,0.0001,5.135,617fde62eadf40a7,0
+crossover d0.5 rb0,nvcc,E,nvcc+msvc,sse2,hoisted,malloc,19,0,32.00,8,0.5000,65536,0.0000,36.8465,0.0002,8.785,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,any,msvc,sse2,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,49.0033,0.0001,11.683,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,P,msvc,sse2,ref,malloc,0,1,32.00,8,0.5000,65536,0.0000,48.8007,0.0002,11.635,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,E,msvc,sse2,ref,malloc,19,0,32.00,8,0.5000,65536,0.0000,89.6312,0.0002,21.370,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,any,msvc,sse2,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,21.5146,0.0001,5.129,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,P,msvc,sse2,hoisted,malloc,0,1,32.00,8,0.5000,65536,0.0000,22.5635,0.0001,5.380,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc,E,msvc,sse2,hoisted,malloc,19,0,32.00,8,0.5000,65536,0.0000,36.9667,0.0003,8.814,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,any,msvc,avx2,ref,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,50.7339,0.0002,12.096,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,P,msvc,avx2,ref,malloc,0,1,32.00,8,0.5000,65536,0.0000,51.8918,0.0003,12.372,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,E,msvc,avx2,ref,malloc,19,0,32.00,8,0.5000,65536,0.0000,90.0839,0.0003,21.478,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,any,msvc,avx2,hoisted,malloc,-1,-1,32.00,8,0.5000,65536,0.0000,22.3371,0.0002,5.326,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,P,msvc,avx2,hoisted,malloc,0,1,32.00,8,0.5000,65536,0.0000,22.3448,0.0002,5.327,617fde62eadf40a7,0
+crossover d0.5 rb0,msvc-avx2,E,msvc,avx2,hoisted,malloc,19,0,32.00,8,0.5000,65536,0.0000,36.9678,0.0002,8.814,617fde62eadf40a7,0
+ab,nvcc,any,nvcc+msvc,sse2,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,42.7714,22.0895,12.747,044677d1eac91d35,293603014
+ab,nvcc,P,nvcc+msvc,sse2,ref,malloc,0,1,64.00,8,0.2000,256,1.0000,42.6261,22.2432,12.704,044677d1eac91d35,293603014
+ab,nvcc,E,nvcc+msvc,sse2,ref,malloc,19,0,64.00,8,0.2000,256,1.0000,83.1038,29.0706,24.767,044677d1eac91d35,293603014
+ab,nvcc,any,nvcc+msvc,sse2,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,20.8117,20.4936,6.202,044677d1eac91d35,293603014
+ab,nvcc,P,nvcc+msvc,sse2,hoisted,malloc,0,1,64.00,8,0.2000,256,1.0000,21.0068,20.8044,6.260,044677d1eac91d35,293603014
+ab,nvcc,E,nvcc+msvc,sse2,hoisted,malloc,19,0,64.00,8,0.2000,256,1.0000,35.0283,29.2182,10.439,044677d1eac91d35,293603014
+ab,msvc,any,msvc,sse2,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,42.8175,21.2787,12.761,044677d1eac91d35,293603014
+ab,msvc,P,msvc,sse2,ref,malloc,0,1,64.00,8,0.2000,256,1.0000,42.6816,21.1464,12.720,044677d1eac91d35,293603014
+ab,msvc,E,msvc,sse2,ref,malloc,19,0,64.00,8,0.2000,256,1.0000,83.1819,29.1528,24.790,044677d1eac91d35,293603014
+ab,msvc,any,msvc,sse2,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,20.8625,20.5826,6.217,044677d1eac91d35,293603014
+ab,msvc,P,msvc,sse2,hoisted,malloc,0,1,64.00,8,0.2000,256,1.0000,20.8819,20.4822,6.223,044677d1eac91d35,293603014
+ab,msvc,E,msvc,sse2,hoisted,malloc,19,0,64.00,8,0.2000,256,1.0000,35.0235,28.7952,10.438,044677d1eac91d35,293603014
+ab,msvc-avx2,any,msvc,avx2,ref,malloc,-1,-1,64.00,8,0.2000,256,1.0000,42.2856,20.3619,12.602,044677d1eac91d35,293603014
+ab,msvc-avx2,P,msvc,avx2,ref,malloc,0,1,64.00,8,0.2000,256,1.0000,42.0947,20.4851,12.545,044677d1eac91d35,293603014
+ab,msvc-avx2,E,msvc,avx2,ref,malloc,19,0,64.00,8,0.2000,256,1.0000,83.3715,28.9495,24.847,044677d1eac91d35,293603014
+ab,msvc-avx2,any,msvc,avx2,hoisted,malloc,-1,-1,64.00,8,0.2000,256,1.0000,21.3872,20.6872,6.374,044677d1eac91d35,293603014
+ab,msvc-avx2,P,msvc,avx2,hoisted,malloc,0,1,64.00,8,0.2000,256,1.0000,21.3794,20.9080,6.372,044677d1eac91d35,293603014
+ab,msvc-avx2,E,msvc,avx2,hoisted,malloc,19,0,64.00,8,0.2000,256,1.0000,35.1035,29.0541,10.462,044677d1eac91d35,293603014

@@ -1,0 +1,15 @@
+{
+  "created_at": "2026-12-03T22:01:21.862836+00:00",
+  "preset": "dispatches",
+  "frames": 60,
+  "warmup": 10,
+  "platform": "Windows-10-10.0.19045-SP0",
+  "cpu": "Intel(R) Core(TM) i5-14500",
+  "python": "3.10.11",
+  "gpu": "name, driver_version, pci.bus_id, pcie.link.gen.current, pcie.link.width.current, memory.total [MiB]\nNVIDIA GeForce RTX 3090, 610.88, 00000000:01:00.0, 4, 16, 24576 MiB",
+  "cuda_toolkit": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2024 NVIDIA Corporation\nBuilt on Wed_Oct_30_01:18:48_Pacific_Daylight_Time_2024\nCuda compilation tools, release 12.6, V12.6.85\nBuild cuda_12.6.r12.6/compiler.35059454_0",
+  "binary_sha256": "d7ce59d951c9e3c7663059f855aa37852feebe459858cc1f1373f5f2d4f268fe",
+  "source_sha256": "a39a1197be0475f275d274d44a06f2c8daf33b8543ed2e08830d798d2b6803c3",
+  "spec_sha256": "b420d7deb5dd4c85c836cfcb5e69dabf4619c6a908e7ef19522d9f2bb6e4dec9",
+  "timing": "encode overlaps device execution; gpu_ms is CUDA event elapsed interval, including submission gaps"
+}

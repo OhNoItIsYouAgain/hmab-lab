@@ -1,10 +1,43 @@
-NVCC ?= nvcc
-PY ?= python3
 ARCH ?= 86
 ARGS ?=
 PRESET ?= ab
+FRAMES ?= 60
+WARMUP ?= 10
+# diag step: all | build | cpu | mem | gpu | pattern | sched
+STEP ?= all
+PRESETS := ab rounds state recomp dispatches crossover latency
+
+.PHONY: all run check sweep sweep-all diag help clean
+
+ifeq ($(OS),Windows_NT)
+# Windows: build.ps1 loads the MSVC x64 environment (vcvars) and drives CMake/NMake.
+PS := powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
+
+all:
+	$(PS) -Action all
+# make run ARGS="--variant dual --upload pages --track mprotect"
+run: all
+	build/hmab.exe $(ARGS)
+check:
+	$(PS) -Action check
+# make sweep PRESET=crossover [FRAMES=60 WARMUP=10]
+sweep:
+	$(PS) -Action sweep -Preset $(PRESET) -Frames $(FRAMES) -Warmup $(WARMUP)
+sweep-all:
+	$(PS) -Action sweep-all -Frames $(FRAMES) -Warmup $(WARMUP)
+# Step 0 diagnosis (CPU phase, memory kinds, zero-copy bandwidth): make diag [STEP=cpu]
+diag:
+	$(PS) -Action diag -Step $(STEP)
+help:
+	$(PS) -Action help
+clean:
+	$(PS) -Action clean
+
+else
+NVCC ?= nvcc
+PY ?= python3
 BIN := build/hmab
-.PHONY: all run check sweep sweep-all help clean
+
 all: $(BIN)
 $(BIN): src/main.cu ../common/hmab_spec.h
 	mkdir -p build
@@ -14,10 +47,13 @@ run: all
 check: all
 	$(PY) scripts/hmab.py check
 sweep: all
-	$(PY) scripts/hmab.py sweep $(PRESET)
+	$(PY) scripts/hmab.py sweep $(PRESET) --frames $(FRAMES) --warmup $(WARMUP)
 sweep-all: all
-	@for p in ab rounds state recomp dispatches crossover latency; do $(PY) scripts/hmab.py sweep $$p || exit 1; done
+	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p --frames $(FRAMES) --warmup $(WARMUP) || exit 1; done
+diag:
+	@echo "diag is Windows-only for now (MSVC/clang-cl builds, thread affinity)"; exit 1
 help: all
 	$(BIN) --help
 clean:
-	$(RM) build/hmab
+	$(RM) -r build
+endif

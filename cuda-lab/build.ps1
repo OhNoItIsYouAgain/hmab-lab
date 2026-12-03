@@ -1,14 +1,24 @@
 param(
-    [ValidateSet('build','check','sweep','sweep-all','run','help')]
-    [string]$Action = 'build',
+    # Mirrors the Makefile targets; 'build' is kept as an alias of 'all'.
+    [ValidateSet('all','build','check','sweep','sweep-all','run','help','diag','clean')]
+    [string]$Action = 'all',
     [ValidateSet('ab','rounds','state','recomp','dispatches','crossover','latency')]
     [string]$Preset = 'ab',
     [string[]]$RunArgs = @(),
     [int]$Frames = 60,
-    [int]$Warmup = 10
+    [int]$Warmup = 10,
+    [ValidateSet('all','build','cpu','mem','gpu','pattern','sched')]
+    [string]$Step = 'all'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# When started from GNU make, MAKEFLAGS/MFLAGS are inherited; NMake parses MAKEFLAGS
+# too and rejects GNU syntax (U1065), so drop them before CMake runs NMake.
+foreach ($v in @('MAKEFLAGS','MFLAGS','MAKELEVEL','MAKEOVERRIDES')) { Remove-Item -Path "Env:$v" -ErrorAction SilentlyContinue }
+if ($Action -eq 'clean') {
+    Remove-Item -Recurse -Force -LiteralPath (Join-Path $PSScriptRoot 'build') -ErrorAction SilentlyContinue
+    exit 0
+}
 # CUDA's host compiler requires the MSVC and Windows SDK environment, not just cl.exe on PATH.
 if (-not $env:INCLUDE -or -not $env:LIB) {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -19,7 +29,7 @@ if (-not $env:INCLUDE -or -not $env:LIB) {
     }
     $vcvars = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $vcvars) { throw 'MSVC x64 tools not found. Run from an x64 Native Tools PowerShell or install C++ Build Tools.' }
-    $environment = & $env:ComSpec /d /c "call `"$vcvars`" >nul && set"
+    $environment = & $env:ComSpec /d /c "call `"$vcvars`" >nul 2>nul && set"
     if ($LASTEXITCODE -ne 0) { throw 'vcvars64 failed' }
     foreach ($line in $environment) {
         if ($line -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process') }
@@ -47,5 +57,6 @@ switch ($Action) {
     }
     'run' { & $binary @RunArgs }
     'help' { & $binary --help }
+    'diag' { & python (Join-Path $PSScriptRoot 'scripts\diag.py') $Step }
 }
 if ($LASTEXITCODE -ne 0) { throw "HMAB action failed: $Action (exit $LASTEXITCODE)" }

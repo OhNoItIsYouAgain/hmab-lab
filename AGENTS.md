@@ -15,6 +15,7 @@ Shared by every agent working in this repository (Codex reads this file; `CLAUDE
 - Building, running, testing and measuring are Makefile targets. Every lab exposes the same names: `all`, `run`, `check`, `sweep`, `sweep-all`, `help`, `clean`. The root `Makefile` forwards them to the lab chosen by `LAB` (default `metal-lab`), e.g. `make check LAB=cuda-lab`.
 - New automation starts as a Makefile target, not as a loose command in a README.
 - Where `make` is not available (plain Windows PowerShell), `cuda-lab/build.ps1 -Action <target>` mirrors the same target names. Keep the two in sync when adding or renaming a target.
+- Lab-specific extras are allowed next to the common names: `diag` (cuda-lab, `STEP=build|cpu|mem|gpu|pattern|sched|all`) runs the diagnostic tools in `cuda-lab/diag/`.
 
 ## 3. The project runs on macOS and Windows
 
@@ -45,4 +46,57 @@ The Metal compiler version sets shader code generation (fast-math is on by defau
 
 ### Windows - cuda-lab
 
-To be filled in on the Windows machine: Windows version and build, NVIDIA driver, CUDA toolkit, MSVC, Windows SDK, CPU, GPU and the PCIe link observed under load.
+| Component | Version |
+|---|---|
+| Windows | 10 Pro 22H2 (build 19045.6466), WDDM |
+| Power plan | Balanced |
+| NVIDIA driver | 610.88 |
+| CUDA toolkit | 12.6 (nvcc V12.6.85) |
+| MSVC | 19.42.34435 (Build Tools 14.42), x64 |
+| Windows SDK | 10.0.22000.0 |
+| CMake / GNU Make / Python | 3.31.6 / 4.4.1 / 3.10.11 |
+| CPU | Intel Core i5-14500 (6 P-cores with HT + 8 E-cores, 20 threads) |
+| GPU | NVIDIA GeForce RTX 3090, 24 GB, PCIe 4.0 x16 (observed under load) |
+
+Windows 10 has no hybrid-aware scheduling (Thread Director support arrived in Windows 11); an E-core runs the HMAB CPU phase about 1.85x slower than a P-core (`cuda-lab/results/diag-cpu-*.csv`). Host code is compiled by MSVC (directly or as nvcc's host compiler), whose code generation differs measurably from Apple clang on the same source (see `docs/work/findings_0312_2315.md`). Check with `winver`, `nvidia-smi`, `nvcc --version`, `cl`, `powercfg /getactivescheme`.
+
+## 5. Work log, handoff between machines, measurement method
+
+Two machines (M1 and the Windows PC), often two agents, share one plan through this repository. The plan lives in the work log, not in a chat.
+
+### Start and end of a session
+
+1. Start: `git pull`, then read the newest `docs/work/findings_*.md` (highest stamp), section "Status and next steps". Take the open steps marked for your machine (or `both`), in order.
+2. End: write a report (below), update the status table, commit and push, so the other machine sees the new state on its next pull. Work that exists only locally does not exist for the other side.
+
+### Reports: `docs/work/findings_<DDMM>_<HHMM>.md`
+
+- One report per completed piece of work. The stamp is the local date and time of writing (`findings_0312_2315.md` = 3 December, 23:15). Written in English.
+- Structure, in this order:
+  1. Date and the report it follows (link).
+  2. How to reproduce: the exact Makefile targets.
+  3. Raw data: a table of the result files used, each with what it contains.
+  4. Verdict: the conclusions first, in a few numbered points.
+  5. One section per question or open issue, with the numbers and the CSV each number comes from.
+  6. **Status and next steps**: a table `Step | Machine | Status | What`, statuses `done` / `open` / `planned`. A step for the other machine is written so that an agent there can do it without asking: files to touch, command to run, where results go, expected checksums, how to read the outcome.
+- The status table of the newest report is the only current plan. A new report carries the still-open steps over from the previous one.
+- When a report supersedes an earlier one, add one status line at the top of the earlier report pointing to the new one. Otherwise old reports and `docs/findings.md` predictions are not rewritten: they are the record of what was believed when.
+
+### Measuring
+
+- Raw results are never edited or deleted. A rerun is a new file; superseded files can move to `results/archive/`. Every CSV has its JSON metadata (environment, frames, source hashes).
+- Compare machines only at equal frames, warmup and workload. Short exploratory runs are labelled as smoke runs and not used for verdicts.
+- One measurement at a time per machine: no builds, sweeps or diagnostics in parallel with a sweep. Long sweeps run in the background; do the analysis or writing meanwhile.
+- Correctness before timing: every variant of a workload must end with the same checksum (and, across labs, the same checksum as the other machine when frames match). A timing from a run whose checksum differs is not reported.
+
+### Diagnosing
+
+- A surprising number is an open issue, not a result. List candidate causes, then build one experiment per candidate that changes one variable at a time (compiler, core, memory kind, access pattern, launch size, scheduling).
+- Diagnostic tools live in `<lab>/diag/`, run through a Makefile target (`make diag STEP=...`) and write `results/diag-<step>-<stamp>.csv` with metadata. Code copied from the lab for isolation is copied verbatim; a modified variant (e.g. `--impl hoisted`) must produce the same bytes and says so in the output.
+- In reports, keep three kinds of statements apart: measured (with the file), **estimate** (computed from measurements, method stated) and **hypothesis** (consistent with the data, not tested). Rule a candidate out only with a measurement.
+- A fix found by diagnosis goes into the plan as a step; it is applied to the measurement code in its own commit, followed by a rerun of the affected baselines.
+
+### Commits
+
+- Separate commits for separate concerns: repository hygiene (line endings, tooling, rules) never shares a commit with code or results.
+- Commit messages say what changed and why, and name the report when the commit belongs to one.
