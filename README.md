@@ -39,6 +39,25 @@ How the CPU waits matters on the M1: a sleeping thread wakes up ~0.4-0.5 ms late
 
 **When the CPU stops waiting for every exchange.** With several rounds in flight, as in the emulator this project started from, the M1's fixed cost per exchange mostly disappears. With 1 MB exchanged 32 times per frame, the PC's lead shrinks from 6.5x to 1.7x. But overlapping rounds also take away unified memory's "no copy": the CPU cannot write state the GPU is still working on, so the M1 stages its writes too. On small writes the PC leads 1.9-4.3x. On the high-touch rows where the M1 led synchronously, the M1 does not gain, because its copies are now as large as the state, while the PC gains 1.4-1.6x. There the PC ends 1.3-1.6x ahead with a blocking wait and 1.1-1.6x ahead with a spinning wait. This holds while the CPU knows what it wrote; tracked writes are not measured in this mode yet. [Rounds in flight](docs/summary.md#rounds-in-flight-the-cpu-stops-waiting-for-every-exchange)
 
+## Writing straight into VRAM (Resizable BAR, Vulkan)
+
+With Resizable BAR the PC's CPU can address all of the GPU's VRAM and skip the copy: it writes the state, or a staging copy of its changes, straight into VRAM. In vulkan-lab this is variant F. It is the fastest strategy measured on the PC within these limits ([decision map, question 4](docs/decision-map.md)):
+
+- **The CPU must not read that memory.** Its reads run below 0.1 GB/s, so anything read back goes through a host copy.
+- **Without rounds in flight, F wins while little is read back.**
+  - No readback: F beat the best copy path in 21 of 21 workloads, by 1.11-1.62x.
+  - A quarter or half of the state read back: a tie.
+  - The whole state read back, with 20% or more of it written: the gather copy wins by 1.10-1.22x.
+- **With rounds in flight the readback stops mattering:** the CPU stages its writes in VRAM, and the GPU gathers them from there instead of over PCIe. That was the fastest strategy in 26 of 26 workloads, by 1.06-1.23x over the gather copy in flight, full readback included.
+- **More writer threads do not speed it up.** The BAR takes CPU writes at ~10-11 GB/s however many threads write, while writes into RAM scale to ~40 GB/s on 8 threads. So:
+  - with one writer thread, F won every workload without readback and every one with rounds in flight;
+  - with 256-byte writes it wins or ties up to 8 threads;
+  - with 4 KiB writes and 2 or more threads, the gather copy wins, by up to 1.7x at 4-8 threads.
+- **Reach on Windows 10:** Vulkan, and D3D12 through NVIDIA's NVAPI (D3D12's own GPU upload heaps need Windows 11 and were not measured). Not CUDA (below).
+- **Measurement:** one machine, one driver (621.47), single runs per configuration.
+
+[Without rounds in flight](docs/work/findings_0412_2120.md), [in flight](docs/work/findings_0412_2310.md), [writer threads](docs/work/findings_0412_2325.md), [first diagnostic](docs/summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram)
+
 ## Paths already walked
 
 Each of these was measured on both machines where it applies; the link has the numbers. They are here so they need not be explored again.
@@ -53,7 +72,7 @@ Each of these was measured on both machines where it applies; the link has the n
 
   <p align="center"><img src="docs/figures/tracking.svg" width="900"></p>
 
-- **Resizable BAR: the CPU writes straight into VRAM.** It manages ~11 GB/s from one thread and no more with several. CPU reads run below 0.1 GB/s. On the `blockfill` grid it beat every copy path in 30 of 36 cases. Only Vulkan and D3D12 (through NVIDIA's NVAPI) reach that memory on Windows 10; CUDA does not. Driver 610.88 did not export it, and driver 621.47 exports it but places it in system RAM. [Summary](docs/summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram), [driver 621.47](docs/work/findings_0412_1600.md)
+- **Resizable BAR through CUDA.** On Windows 10 CUDA cannot use CPU-visible VRAM. Driver 610.88 did not export it to CUDA. Driver 621.47 exports it, but places the allocation in system RAM, so CUDA gets zero-copy, not VRAM. Vulkan and D3D12 (through NVIDIA's NVAPI) do reach it ([section above](#writing-straight-into-vram-resizable-bar-vulkan)). [Driver 621.47](docs/work/findings_0412_1600.md)
 - **Sharing CPU-visible VRAM from D3D12 into CUDA** (NVAPI heaps, or GPU upload heaps on Windows 11). D3D12 does not share CPU-accessible heaps at all, so there is no route. [Details](docs/work/findings_0412_1335.md)
 
 ## Still open
