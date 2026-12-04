@@ -1,4 +1,4 @@
 __pycache__/
-# Profiler recordings (make profile): large, may contain paths and host names; commit with
-# git add -f only when a report uses one, after checking it for personal data.
-*/results/profile-*
+# Profiler recordings (make profile) go to <lab>/profiles/, outside results/: large, and they
+# contain host names, device identifiers and paths. Never committed; a report uses a screenshot.
+*/profiles/

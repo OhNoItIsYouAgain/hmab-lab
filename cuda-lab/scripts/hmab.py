@@ -23,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(os.environ.get("HMAB_BIN", ROOT / "build" / ("hmab.exe" if os.name == "nt" else "hmab")))
 RESULTS = ROOT / "results"
+# make profile recordings: git-ignored, they can hold the host name, paths and environment
+PROFILES = ROOT / "profiles"
 
 # Every way of running one workload on this machine; all must agree bit for bit.
 VARIANTS = {
@@ -341,8 +343,8 @@ def profile(flags, profiler='nsys', kernel=None):
     tool = shutil.which(profiler)
     if not tool:
         sys.exit(f'{profiler} not found on PATH (Nsight Systems: nsys, Nsight Compute: ncu)')
-    RESULTS.mkdir(exist_ok=True)
-    base = RESULTS / f"profile-{time.strftime('%Y%m%d-%H%M%S')}"
+    PROFILES.mkdir(exist_ok=True)
+    base = PROFILES / f"profile-{time.strftime('%Y%m%d-%H%M%S')}"
     if profiler == 'nsys':
         cmd = [tool, 'profile', '--trace=cuda,osrt', '--output', str(base), str(BIN), *flags]
         out = base.with_name(base.name + '.nsys-rep')

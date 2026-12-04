@@ -7,7 +7,7 @@
                            with its .json metadata, print a table
   hmab.py profile --args "FLAGS"
                            record one run under Instruments (Metal System Trace) to
-                           results/profile-<stamp>.trace with its .json metadata
+                           profiles/profile-<stamp>.trace with its .json metadata (git-ignored)
 """
 import argparse
 import csv
@@ -24,6 +24,8 @@ ROOT = meta.ROOT
 BIN = ROOT / "build" / "hmab"
 METALLIB = ROOT / "build" / "hmab.metallib"
 RESULTS = ROOT / "results"
+# make profile recordings: git-ignored, they hold the host name, device UUID and process paths
+PROFILES = ROOT / "profiles"
 SOURCES = [ROOT / "src" / "main.mm", ROOT / "shaders" / "hmab.metal", meta.REPO / "common" / "hmab_spec.h",
            meta.REPO / "common" / "hmab_pool.h", meta.REPO / "common" / "hmab_ranges.h"]
 
@@ -204,8 +206,8 @@ def profile(flags):
     own timings are not results."""
     pw = meta.power()
     print(f"  power: {pw}", flush=True)
-    RESULTS.mkdir(exist_ok=True)
-    out = RESULTS / f"profile-{time.strftime('%Y%m%d-%H%M%S')}.trace"
+    PROFILES.mkdir(exist_ok=True)
+    out = PROFILES / f"profile-{time.strftime('%Y%m%d-%H%M%S')}.trace"
     cmd = ["xcrun", "xctrace", "record", "--template", PROFILE_TEMPLATE, "--output", str(out), "--launch", "--", str(BIN), *flags]
     if subprocess.run(cmd).returncode != 0 or not out.exists():
         sys.exit(f"xctrace failed: {' '.join(cmd)}")

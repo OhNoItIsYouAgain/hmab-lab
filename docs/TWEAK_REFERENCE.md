@@ -78,18 +78,18 @@ make profile ARGS="--variant dual --upload gather --download readback --state-mb
 make profile LAB=cuda-lab ARGS="..." [PROFILER=nsys|ncu] [KERNEL=integrate]
 ```
 
-- Output: `<lab>/results/profile-<stamp>.<ext>` plus a JSON with the flags, the profiler and the environment, as for sweeps. On Windows, `build.ps1 -Action profile -Profiler nsys|ncu -Kernel <name> -ProfileArgs "<flags>"` does the same.
-- **metal-lab** (tested on the M1, 2026-12-04): `xcrun xctrace record --template 'Metal System Trace' --output results/profile-<stamp>.trace --launch -- build/hmab <flags>`. A 20-frame run of 32 MB gives a 25 MB `.trace`. It holds command buffer submissions, encoders, GPU intervals, GPU counters and shader samples. Open it with `open results/profile-<stamp>.trace`.
+- Output: `<lab>/profiles/profile-<stamp>.<ext>` plus a JSON with the flags, the profiler and the environment, as for sweeps. On Windows, `build.ps1 -Action profile -Profiler nsys|ncu -Kernel <name> -ProfileArgs "<flags>"` does the same.
+- **metal-lab** (tested on the M1, 2026-12-04): `xcrun xctrace record --template 'Metal System Trace' --output profiles/profile-<stamp>.trace --launch -- build/hmab <flags>`. A 20-frame run of 32 MB gives a 25 MB `.trace`. It holds command buffer submissions, encoders, GPU intervals, GPU counters and shader samples. Open it with `open profiles/profile-<stamp>.trace`.
 - **cuda-lab** (written on the M1, not run yet):
-  - `PROFILER=nsys` (default) runs `nsys profile --trace=cuda,osrt --output results/profile-<stamp> <binary> <flags>` and writes a `.nsys-rep`. `nsys analyze` on that file gives the rule-based findings; take the exact rule names from `nsys analyze --help` on the PC.
-  - `PROFILER=ncu` runs `ncu --set full --launch-count 1 [--kernel-name <KERNEL>] --export results/profile-<stamp> <binary> <flags>` and writes a `.ncu-rep`. Useful kernel names: `integrate`, `integrate_mapped`, `gather_upload`, `read_pass`.
+  - `PROFILER=nsys` (default) runs `nsys profile --trace=cuda,osrt --output profiles/profile-<stamp> <binary> <flags>` and writes a `.nsys-rep`. `nsys analyze` on that file gives the rule-based findings; take the exact rule names from `nsys analyze --help` on the PC.
+  - `PROFILER=ncu` runs `ncu --set full --launch-count 1 [--kernel-name <KERNEL>] --export profiles/profile-<stamp> <binary> <flags>` and writes a `.ncu-rep`. Useful kernel names: `integrate`, `integrate_mapped`, `gather_upload`, `read_pass`.
   - `CPU_BUILD=msvc` profiles `hmab-msvc.exe`.
-- **Personal data:** recordings are git-ignored (`*/results/profile-*`). The M1's `.trace` contains:
+- **Personal data:** recordings go to `<lab>/profiles/`, a directory of their own outside `results/`, and every lab's `profiles/` is git-ignored (`*/profiles/`, so a future lab is covered too). The M1's `.trace` contains:
   - the computer's name;
   - the device UUID;
   - the full paths of the processes running at the time, including the home directory.
 
-  Commit a recording only when a report needs it: with `git add -f`, after removing or checking those fields (AGENTS.md sections 1 and 4). A screenshot of the timeline is usually enough.
+  Recordings are not committed. A report that needs one shows a screenshot of the timeline, checked for those fields (AGENTS.md sections 1 and 4).
 
 ## Sources
 
