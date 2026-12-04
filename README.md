@@ -1,6 +1,6 @@
 # hmab-lab
 
-<p align="center"><img src="docs/metal-cuda.png" width="450"></p>
+<p align="center"><img src="docs/cuda-metal.png" width="450"></p>
 
 **HMAB - Heterogeneous Memory Architecture Benchmark.** An experiment that looks for workloads where the unified memory of Apple Silicon (UMA) does better than a PC with an NVIDIA card and split RAM/VRAM - despite the card's more than tenfold compute advantage.
 
