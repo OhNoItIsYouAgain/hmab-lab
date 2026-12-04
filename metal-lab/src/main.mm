@@ -333,7 +333,7 @@ static void page_runs(const std::vector<uint8_t>& bits, size_t page, size_t limi
 struct Gpu {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLComputePipelineState> integrate, spawn, count, reads, gather;
+    id<MTLComputePipelineState> integrate, spawn, count, reads, gather, clear;
 };
 
 static std::string default_metallib() {
@@ -367,6 +367,7 @@ static Gpu make_gpu(const Config& c) {
     g.count = make_pipeline(g.device, lib, @"count_positive");
     g.reads = make_pipeline(g.device, lib, @"read_pass");
     g.gather = make_pipeline(g.device, lib, @"gather_upload");
+    g.clear = make_pipeline(g.device, lib, @"clear_counter");
     return g;
 }
 
@@ -402,7 +403,12 @@ static void encode_reads(id<MTLComputeCommandEncoder> enc, const Gpu& g, id<MTLB
 static double gpu_ms(id<MTLCommandBuffer> cb) {
     if (cb.status != MTLCommandBufferStatusCompleted)
         die("command buffer failed: %s", cb.error.localizedDescription.UTF8String);
-    return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+    // A spin can see Completed before the timestamps are filled in; waitUntilCompleted then
+    // returns at once with them set.
+    [cb waitUntilCompleted];
+    double ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+    if (!(ms >= 0)) die("command buffer GPU timestamps not set (start %f, end %f)", cb.GPUStartTime, cb.GPUEndTime);
+    return ms;
 }
 
 // Spin keeps the CPU busy while it waits: a blocking wait lets the core idle and
@@ -786,19 +792,18 @@ struct Run {
             encode_reads(enc, g, priv, read_out, sh, c);
             [enc setBuffer:counters offset:sizeof(uint32_t) * use atIndex:1];
             encode_integrate(enc, g, priv, sh, c);
-            [enc endEncoding];
-            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
-            [b fillBuffer:counters range:NSMakeRange(sizeof(uint32_t) * next, sizeof(uint32_t)) value:0];
-            [b endEncoding];
+            // Same encoder, serial dispatch order: integrate -> clear -> count.
+            [enc setComputePipelineState:g.clear];
+            [enc setBuffer:counters offset:sizeof(uint32_t) * next atIndex:0];
+            [enc dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
             if (sh.readback) {
-                enc = [cb computeCommandEncoder];
                 [enc setComputePipelineState:g.count];
                 [enc setBuffer:priv offset:0 atIndex:0];
                 [enc setBuffer:counters offset:sizeof(uint32_t) * next atIndex:1];
                 [enc setBytes:&sh.readback length:sizeof(uint32_t) atIndex:2];
                 dispatch(enc, g.count, sh.readback);
-                [enc endEncoding];
             }
+            [enc endEncoding];
         }
     }
 

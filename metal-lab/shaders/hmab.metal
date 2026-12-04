@@ -81,3 +81,8 @@ kernel void gather_upload(device const GatherItem* items [[buffer(0)]],
     GatherItem it = items[w];
     for (uint i = it.offset / 16 + lane, e = (it.offset + it.length) / 16; i < e; i += 32) dst[i] = src[i];
 }
+
+// --inflight, variant E: reset one decision slot of the counter ring before its count.
+kernel void clear_counter(device atomic_uint* out [[buffer(0)]]) {
+    atomic_store_explicit(out, 0u, memory_order_relaxed);
+}
