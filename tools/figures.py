@@ -45,15 +45,33 @@ NUMERIC = ("frame_ms_med", "frame_ms_p95", "fps", "cpu_ms", "track_ms", "encode_
            "up_mb", "down_mb", "copy_cmds", "faults")
 
 
+# Raw files kept in the repository (never edited) but left out of every figure and tally, with why.
+EXCLUDED = {
+    "cuda-lab/results/crossover-20261204-183454.csv":
+        "one row (C dual full, dirty 0.5, readback 0.25) ended in a wrong state; not reproduced in 60 reruns "
+        "(docs/work/findings_0412_1855.md); replaced by crossover-20261204-185303",
+}
+
+
+def gpu_identity(gpu):
+    """The PC's GPU line is nvidia-smi CSV (header + values). Its *.current fields (the PCIe link
+    generation, which drops to 1-2 while the card idles) change between runs of one batch, so only
+    the fixed fields (name, driver, bus, memory) identify the setup."""
+    if not isinstance(gpu, str) or "\n" not in gpu:
+        return gpu
+    header, values = gpu.strip().splitlines()[:2]
+    return {h.strip(): v.strip() for h, v in zip(header.split(","), values.split(",")) if ".current" not in h}
+
+
 def batch_id(csv_path):
     """Files measured by the same build under the same settings: binary hash, frames, warmup and,
-    on the PC, the GPU/driver line. Files without a JSON never join a batch."""
+    on the PC, the GPU/driver line without its *.current fields. Files without a JSON never join a batch."""
     meta_path = csv_path.with_suffix(".json")
     if not meta_path.exists():
         return None
     m = json.loads(meta_path.read_text())
-    return json.dumps([m.get("binary_sha256") or m.get("binaries_sha256"), m.get("frames"), m.get("warmup"), m.get("gpu")],
-                      sort_keys=True)
+    return json.dumps([m.get("binary_sha256") or m.get("binaries_sha256"), m.get("frames"), m.get("warmup"),
+                       gpu_identity(m.get("gpu"))], sort_keys=True)
 
 
 def merge_runs(runs, names):
@@ -82,7 +100,7 @@ def newest(lab, preset, wait="block"):
     files = []
     for f in (ROOT / lab / "results").glob(f"{preset}-*.csv"):
         name = f.name
-        if "-cpu-msvc" in name or not STAMP.search(name):
+        if "-cpu-msvc" in name or not STAMP.search(name) or f.relative_to(ROOT).as_posix() in EXCLUDED:
             continue
         if wait == "spin" and not name.startswith(f"{preset}-wait-spin-"):
             continue
@@ -116,10 +134,14 @@ WORKLOAD = ("state_mb", "rounds", "work", "dirty", "span", "readback", "page", "
 
 def verify_join(m1, pc, what):
     """Before drawing M1 against PC: every workload both labs ran must end in the same state."""
+    # Only columns both files have: an older file lacks the columns added later (gpu_reads,
+    # threads, inflight), and a key built per file would then never match.
+    cols = [c for c in WORKLOAD if m1 and pc and c in m1[0] and c in pc[0]]
+
     def by_workload(rows):
         out = {}
         for r in rows:
-            k = tuple(float(r[c]) for c in WORKLOAD if c in r and r[c] not in ("", None))
+            k = tuple(float(r[c]) for c in cols if r[c] not in ("", None))
             out.setdefault(k, set()).add(r["checksum"])
         return out
     a, b = by_workload(m1), by_workload(pc)
