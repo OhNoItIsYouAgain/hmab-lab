@@ -10,10 +10,12 @@ and the checksum contract follow [`../docs/hmab-protocol.md`](../docs/hmab-proto
 | D `zerocopy` | `cudaHostAllocMapped` + `cudaHostGetDevicePointer`; kernels access host RAM over PCIe; a fence every round |
 | E `gpu` | State, mutation and integer reduction in VRAM; one fence per frame |
 
-`dual` implements `--upload full|spans|pages`, `--download full|readback`, and
+`dual` implements `--upload full|spans|pages|gather`, `--download full|readback`, and
 `--track soft|mprotect`. Full and page uploads require a full download to avoid
 overwriting current GPU state with stale host bytes. Span uploads merge duplicate
-and contiguous spans and allow downloading only the readback prefix.
+and contiguous spans and allow downloading only the readback prefix. `gather` copies
+the same ranges as `spans` with one kernel (a warp per item of at most 4 KiB reads pinned
+RAM over PCIe) instead of one `cudaMemcpyAsync` per range; preset `gather` compares the two.
 
 ## Requirements and Windows quick start
 

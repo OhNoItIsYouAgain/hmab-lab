@@ -36,9 +36,10 @@ Copy policies for `dual` (metal B and nvidia C):
 - `--upload full` - the whole state host->GPU every round (what the emulator does: "copy 32 MB").
 - `--upload spans` - only the written slots, sorted and merged into contiguous ranges; one copy command per range.
 - `--upload pages` - `--page`-sized pages containing writes; `--track soft` derives them from the slot list, `--track mprotect` catches write faults like a recompiler (pages protected `PROT_READ`, a SIGBUS/SIGSEGV handler marks the page and lifts the protection, after the round protection goes back on the dirty pages). `--track writewatch` (cuda-lab on Windows only) allocates the host copy with `MEM_WRITE_WATCH`, calls `ResetWriteWatch` right before the CPU writes of a round (so DMA from the previous GPU phase is not reported) and `GetWriteWatch` after them; it takes no faults and finds the same pages as `mprotect`. macOS has no equivalent; metal-lab keeps `soft` and `mprotect`.
+- `--upload gather` (added 2026-12-04) - the same ranges as `spans`, moved by one GPU kernel instead of one copy command per range. The ranges are split into items of at most 4 KiB, each an offset and a length, built on the CPU (`track_ms`). The item list goes to a GPU buffer with one copy, then one kernel launch reads every item from the host copy and writes the GPU copy. nvidia C: a warp per item reads pinned RAM over PCIe (zero-copy) and writes VRAM. metal B: a compute kernel reads the shared host buffer and writes the private buffer. `up_mb` counts the state bytes, as for `spans`; the item list (8 bytes per item) is not counted. `copy_cmds` counts 2 per round (list copy and kernel), or 0 when nothing was written. Motivation: one copy call per range costs ~2 us in CUDA (and ~1.3 us per blit in Metal), while one gather kernel costs 0.02-0.06 us per range on the PC (`docs/work/findings_0412_1130.md`).
 - `--download full|readback` - the whole state or only the readback prefix from GPU to host.
 
-Coherence rule: `full` and `pages` also copy bytes the CPU did not write, so they require `--download full`. The program rejects other combinations with exit code 2.
+Coherence rule: `full` and `pages` also copy bytes the CPU did not write, so they require `--download full`; `spans` and `gather` copy only written bytes and allow `--download readback`. The program rejects other combinations with exit code 2.
 
 ## Invariant
 
@@ -83,3 +84,6 @@ Every sweep takes `WAIT=block|spin` (default `block`) and `FRAMES` / `WARMUP` (d
 | `blockfill` | DirectDough's question 2: fill of a 64 KiB block at which copying the whole block beats exact ranges |
 | `tracking` | DirectDough's question 3: soft / mprotect / writewatch page tracking with 1, 2, 4, 8 CPU writer threads |
 | `gpureads` | DirectDough's question 1: data the CPU rewrites every frame, read by the GPU 1-32 times per frame, 1-64 MB: zero-copy vs copy-to-VRAM |
+| `gather` | exact ranges by one gather kernel vs one copy command per range (`--upload gather` vs `spans`), on the `blockfill` grid (download full) and the `crossover` grid (64 KiB spans) |
+
+`--upload gather` is not in the grids that run every policy (`ab`, `recomp`), so their rows stay as before; `make check` includes it in the checksum invariant.
