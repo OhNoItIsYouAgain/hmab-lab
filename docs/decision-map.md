@@ -22,7 +22,7 @@ Answer the questions in order.
 - If yes, keep it in VRAM and copy it there. Reading host memory over PCIe costs a full bus pass per read.
   - `gpureads`: from the second read on, zero-copy was 1.10-8.44x slower than the copy. At 4-64 MB it was already 1.19-1.27x slower with one read. It won only at 1 MB read once (1.08x).
   - `dispatches`: from 4,000 dispatches per exchange, a full copy beat zero-copy by 1.19-1.28x.
-  - The dispatch cost is CUDA's. Vulkan records a dispatch into one command buffer at ~0.5-0.6 us, against ~3.1 us per CUDA launch. At 16,000 dispatches per exchange Vulkan's full copy takes 0.27x CUDA's frame, and E 0.18x ([findings_0412_2240](work/findings_0412_2240.md)).
+  - The dispatch cost is that of CUDA kernels launched one by one, as cuda-lab does (no CUDA Graphs, which record launches the way Vulkan does; not measured). Vulkan records a dispatch into one command buffer at ~0.5-0.6 us, against ~3.1 us per CUDA launch. At 16,000 dispatches per exchange Vulkan's full copy takes 0.27x CUDA's frame, and E 0.18x ([findings_0412_2240](work/findings_0412_2240.md)).
 - If no, zero-copy stays a candidate in step 2c only.
 
 **2. Does the CPU know which ranges it wrote?**
@@ -73,6 +73,7 @@ Answer the questions in order.
   - One thread: F won all 24 workloads without readback, by 1.25-1.63x.
   - 256 B spans: F wins or ties up to 8 threads; gather's many small ranges keep the copy path slow. One loss in 48 rows: 90% written, 8 threads, spinning wait (0.87).
   - 4 KiB spans with 2 or more threads: use C gather. F mostly ties at 2 threads (3 of 12 rows lose, 0.87-0.88), and loses at 4-8 threads from 35% of the state written, where gather is up to 1.7x faster.
+  - Synchronous with readback and 2 or more threads, F lost 22 of 24 rows. Part of that is vulkan-lab's implementation: F's second write of the prefix spans into the host copy runs on one thread (findings_0412_2335, finding 4).
   - With rounds in flight several threads hurt F less: with 4 KiB spans and 2-8 threads F tied or won 18 of 24 rows (both wait modes). The 6 losses came at half the state written with a quarter read back (C gather 1.15-1.32x faster).
 - Limits:
   - CUDA cannot use this memory on Windows 10. D3D12's `GPU_UPLOAD` heaps are the D3D12 form; they are not measured.
@@ -85,9 +86,9 @@ Answer the questions in order.
 Same machine and the same CPU code, so a row differs only in the GPU API. `make compare` prints the joins; all 11 shared presets were measured, and every shared workload ends in one checksum in both labs ([findings_0412_2240](work/findings_0412_2240.md)).
 
 - **Where the choice changes:**
-  - Zero-copy (2c) is CUDA's choice; on Vulkan a copy wins.
-  - Per-range copies are cheap in Vulkan (2a): one command with many regions.
-  - Thousands of dispatches cost far less in Vulkan (1).
+  - Zero-copy (2c) is CUDA's choice; on Vulkan a copy wins. Reason, on driver 621.47: Vulkan offers no host memory that is fast for both sides. Shader stores into CPU-cached host memory ran ~40x slower, and CPU reads of uncached memory are slow ([findings_0412_2105](work/findings_0412_2105.md)). A property of this driver's memory types, not of Vulkan as such.
+  - Per-range copies are cheap in Vulkan (2a): one command with many regions. In CUDA the gather kernel closes the gap; one `cudaMemcpyAsync` per range does not.
+  - Thousands of dispatches cost far less in Vulkan (1), against CUDA without graphs.
   - Vulkan adds F (4); with rounds in flight it beats C gather in every workload.
 - **Each API with its own best strategy** (F and gather left out), Vulkan's frame against CUDA's:
   - 0.25x on `recomp` (8,000 dispatches);
@@ -95,7 +96,7 @@ Same machine and the same CPU code, so a row differs only in the GPU API. `make 
   - 0.78-1.05x on `crossover`;
   - 0.71-1.17x on `blockfill`;
   - 1.06-1.17x on `rounds` and `ab`, where CUDA's zero-copy wins.
-- **Rounds in flight** (`inflight`, `inflight-wide`): one checksum in all 70 workloads per wait mode, and C gather fastest in both labs. Vulkan / CUDA for C gather: median 0.95-0.99, range 0.64-1.72.
+- **Rounds in flight** (`inflight`, `inflight-wide`): one checksum in all 70 workloads per wait mode, and C gather the fastest of the variants both labs have (70 of 70 blocking, 69 of 70 spinning; F, Vulkan only, beats it everywhere). Vulkan / CUDA for C gather: median 0.95-0.99, range 0.64-1.72.
   - The low end is N = 1 with a spinning wait, where Vulkan already gains and CUDA hardly does.
   - The high end is the tiny state (1 MB, 32 exchanges), where Vulkan stops at N = 2 ([findings_0412_2310](work/findings_0412_2310.md)).
 

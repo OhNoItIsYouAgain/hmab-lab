@@ -55,7 +55,7 @@ Nsight Systems 2024.5.1 and Nsight Compute 2024.3.2 were run on the PC ([finding
 
 | Tool | Fits HMAB? | What it shows |
 |---|---|---|
-| Nsight Graphics (GPU Trace) | **No** for cuda-lab | Frame profiler for D3D12, Vulkan and OpenGL; cuda-lab is plain CUDA with no rendered frames. It would fit a future Vulkan lab (step 4) |
+| Nsight Graphics (GPU Trace) | **No** for cuda-lab | Frame profiler for D3D12, Vulkan and OpenGL; cuda-lab is plain CUDA with no rendered frames. It fits vulkan-lab, which has no `make profile` target yet |
 | Nsight Systems | **Yes**, the best fit | Timeline of CUDA API calls, copies, kernels and the gaps between them: who waits for whom and what each call costs. `nsys stats` sums it up (e.g. `cuda_api_sum`: 1.5 million `cudaMemcpyAsync` calls). Its rules (`nsys analyze`): pageable async copies, synchronous copies, synchronizing calls, GPU gaps (default threshold 500 ms) and time utilization below 50%. **No rule counts copies or looks at small ones**; the copy-size logic in `cuda_memcpy_sync` even excludes host-to-device copies of 64 KB or less |
 | Nsight Compute | Yes, per kernel | One kernel in depth: memory access efficiency, occupancy, registers, stall reasons. On `gather_upload` it showed a kernel bound by PCIe reads at 25.4 GB/s (the PC's zero-copy limit), every store sector full, stalls nearly all waiting for host memory. Its guided-analysis texts were not read [UNVERIFIED] |
 | Xcode Instruments, Metal System Trace (M1) | Yes | Timeline of CPU threads, command buffers and GPU work on the M1 |
