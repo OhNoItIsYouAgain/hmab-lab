@@ -10,7 +10,7 @@ WARMUP ?= 10
 CPU_BUILD ?= clang
 SECRET_PATTERNS := tools/secret-patterns.txt
 
-.PHONY: all build run check sweep sweep-all diag help clean secrets secrets-all
+.PHONY: all build run check sweep sweep-all diag help clean secrets secrets-all figures
 
 all: build
 
@@ -32,3 +32,7 @@ secrets-all:
 	if git ls-files -z | xargs -0 grep -n -i -E -f $(SECRET_PATTERNS); then \
 		echo "secrets: possible secret in tracked files (lines above)" >&2; exit 1; \
 	else echo "secrets: tracked files clean"; fi
+
+# Redraw docs/figures (SVG + data.md) from the newest results of both labs.
+figures:
+	python3 tools/figures.py
