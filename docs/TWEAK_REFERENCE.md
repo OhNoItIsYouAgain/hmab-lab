@@ -49,25 +49,36 @@ These are the documents to give an agent as context before it audits or refactor
 
 ## Profiling HMAB itself with NVIDIA's and Apple's tools
 
-Can the profilers above analyse this benchmark and suggest fixes? Partly. They find code-level patterns and attach generic advice. They do not answer the design questions HMAB measures. The tool descriptions below come from general knowledge of the tools: none of them has been run on HMAB yet, and their current documentation was not checked [UNVERIFIED].
+Can the profilers above analyse this benchmark and suggest fixes? Partly. Their timelines and statistics show HMAB's costs clearly. Their automatic rules did not name the main one, and they do not answer the design questions HMAB measures.
+
+Nsight Systems 2024.5.1 and Nsight Compute 2024.3.2 were run on the PC ([findings_0412_1700.md](work/findings_0412_1700.md)), and Instruments on the M1. Statements about the Xcode GPU debugger are still from general knowledge [UNVERIFIED].
 
 | Tool | Fits HMAB? | What it shows |
 |---|---|---|
 | Nsight Graphics (GPU Trace) | **No** for cuda-lab | Frame profiler for D3D12, Vulkan and OpenGL; cuda-lab is plain CUDA with no rendered frames. It would fit a future Vulkan lab (step 4) |
-| Nsight Systems | **Yes**, the best fit | Timeline of CPU threads, CUDA API calls, copies, kernels and the gaps between them: who waits for whom, and what each call costs. Its analysis rules flag patterns such as many small copies, synchronous calls that block the CPU, GPU idle gaps and low GPU utilization, each with short advice |
-| Nsight Compute | Yes, per kernel | One kernel in depth: memory access efficiency, occupancy, registers. Its guided analysis flags patterns such as inefficient global stores, with an estimate of the loss |
+| Nsight Systems | **Yes**, the best fit | Timeline of CUDA API calls, copies, kernels and the gaps between them: who waits for whom and what each call costs. `nsys stats` sums it up (e.g. `cuda_api_sum`: 1.5 million `cudaMemcpyAsync` calls). Its rules (`nsys analyze`): pageable async copies, synchronous copies, synchronizing calls, GPU gaps (default threshold 500 ms) and time utilization below 50%. **No rule counts copies or looks at small ones**; the copy-size logic in `cuda_memcpy_sync` even excludes host-to-device copies of 64 KB or less |
+| Nsight Compute | Yes, per kernel | One kernel in depth: memory access efficiency, occupancy, registers, stall reasons. On `gather_upload` it showed a kernel bound by PCIe reads at 25.4 GB/s (the PC's zero-copy limit), every store sector full, stalls nearly all waiting for host memory. Its guided-analysis texts were not read [UNVERIFIED] |
 | Xcode Instruments, Metal System Trace (M1) | Yes | Timeline of CPU threads, command buffers and GPU work on the M1 |
 | Xcode GPU debugger (M1) | Partly | Frame capture with performance hints, aimed at rendering; usable on compute command buffers |
 
-What they would likely have caught here, and what they would not:
+What they caught here, measured on the PC ([findings_0412_1700.md](work/findings_0412_1700.md)):
 
-- **Likely caught:**
-  - the thousands of `cudaMemcpyAsync` calls per round, the cost that the gather kernel removed ([findings_0412_1205.md](work/findings_0412_1205.md));
-  - the GPU idling while the CPU waits after every round, the cost that rounds in flight hide;
-  - the half-line stores of the first zero-copy kernel in step 1b. We found those by reading the machine code ([findings_0412_0810.md](work/findings_0412_0810.md)); Nsight Compute's memory analysis flags exactly this kind of store.
-- **Not answered:** whether to copy, read over PCIe or write through ReBAR; whether to pipeline rounds; how unified memory compares. Those are comparisons between designs, which is what HMAB's matched runs and checksums are for. The profilers' advice stays generic ("merge small copies", "avoid synchronization").
+- **The many small copies: on the timeline yes, in the rules no.** Take one round of 256-byte writes over 90% of the state:
+  - With one copy call per range, the timeline shows 31,638 `cudaMemcpyAsync` calls. The GPU is idle 45% of the round: each 1.4 us copy waits ~1 us for the next call.
+  - With the gather kernel, the same round is one small copy and one kernel, with the GPU busy 94% of it.
 
-Practical notes: all of these are free, official tools. Nsight Compute on Windows needs access to the GPU performance counters: either a setting in the NVIDIA Control Panel (developer settings, allow access to GPU performance counters for all users) or running it as administrator.
+  `nsys analyze` named none of this. Its `gpu_time_util` rule even rated the gather run worse (33% utilization against 45-49%): the gather round is 14x shorter, so the fixed CPU phase is a larger share of it.
+- **The GPU idling while the CPU waits after every round:** visible. `cuda_api_sync` lists the per-round `cudaStreamSynchronize`, and `gpu_gaps` with `gap=1` lists the 4-5 ms CPU phases. Neither is flagged at the default thresholds.
+- **The half-line stores of the first zero-copy kernel (step 1b):** not tested. That kernel is gone; we found the problem by reading the machine code ([findings_0412_0810.md](work/findings_0412_0810.md)). The current `gather_upload` has full store sectors, so there was nothing of that kind to flag.
+- **Not answered:** whether to copy, read over PCIe or write through ReBAR; whether to pipeline rounds; how unified memory compares. Those are comparisons between designs, which is what HMAB's matched runs and checksums are for.
+
+Correction: an earlier version of this note said Nsight Systems' rules "flag patterns such as many small copies". They do not (version 2024.5.1). A person reading the timeline or `nsys stats` sees the copies; the rules do not.
+
+Practical notes, from the PC (Windows 10, driver 621.47):
+- **Nsight Systems:** the installer does not put `nsys` on PATH; add its `target-windows-x64` directory. OS-runtime tracing (`--trace=osrt`) exists only on Linux, so `make profile` traces `cuda` alone on Windows. Without administrator rights CPU sampling is off, but the CUDA trace is complete.
+- **Nsight Compute** needs access to the GPU performance counters. On this PC the documented setting did not unlock them for a normal user, also after a reboot: NVIDIA Control Panel, "allow access to the GPU performance counters to all users", registry `RmProfilingAdminOnly=0`, and the same in the NVIDIA App. Only an administrator shell worked.
+- **Reading an `.ncu-rep`:** `ncu --import --page details` stopped with `bad conversion` under a Polish system locale (decimal comma); that the locale is the cause is [UNVERIFIED]. The Python interface shipped with Nsight Compute (`extras/python/ncu_report.py`) reads every metric.
+- **Personal data:** Nsight Compute reports also store the host name and the machine's IP addresses.
 
 ### `make profile`
 
@@ -80,14 +91,16 @@ make profile LAB=cuda-lab ARGS="..." [PROFILER=nsys|ncu] [KERNEL=integrate]
 
 - Output: `<lab>/profiles/profile-<stamp>.<ext>` plus a JSON with the flags, the profiler and the environment, as for sweeps. On Windows, `build.ps1 -Action profile -Profiler nsys|ncu -Kernel <name> -ProfileArgs "<flags>"` does the same.
 - **metal-lab** (tested on the M1, 2026-12-04): `xcrun xctrace record --template 'Metal System Trace' --output profiles/profile-<stamp>.trace --launch -- build/hmab <flags>`. A 20-frame run of 32 MB gives a 25 MB `.trace`. It holds command buffer submissions, encoders, GPU intervals, GPU counters and shader samples. Open it with `open profiles/profile-<stamp>.trace`.
-- **cuda-lab** (written on the M1, not run yet):
-  - `PROFILER=nsys` (default) runs `nsys profile --trace=cuda,osrt --output profiles/profile-<stamp> <binary> <flags>` and writes a `.nsys-rep`. `nsys analyze` on that file gives the rule-based findings; take the exact rule names from `nsys analyze --help` on the PC.
-  - `PROFILER=ncu` runs `ncu --set full --launch-count 1 [--kernel-name <KERNEL>] --export profiles/profile-<stamp> <binary> <flags>` and writes a `.ncu-rep`. Useful kernel names: `integrate`, `integrate_mapped`, `gather_upload`, `read_pass`.
+- **cuda-lab** (tested on the PC, 2026-12-04, [findings_0412_1700.md](work/findings_0412_1700.md)):
+  - `PROFILER=nsys` (default) runs `nsys profile --trace=cuda --output profiles/profile-<stamp> <binary> <flags>` (`cuda,osrt` on Linux) and writes a `.nsys-rep`. The useful readouts are the timeline (GUI), `nsys stats --report cuda_api_sum,cuda_gpu_kern_sum,cuda_gpu_mem_time_sum`, and `nsys analyze` for the rules listed above.
+  - `PROFILER=ncu` runs `ncu --set full --launch-count 1 [--kernel-name <KERNEL>] --export profiles/profile-<stamp> <binary> <flags>` and writes a `.ncu-rep`; on this PC only from an administrator shell. Useful kernel names: `integrate`, `integrate_mapped`, `gather_upload`, `read_pass`.
   - `CPU_BUILD=msvc` profiles `hmab-msvc.exe`.
 - **Personal data:** recordings go to `<lab>/profiles/`, a directory of their own outside `results/`, and every lab's `profiles/` is git-ignored (`*/profiles/`, so a future lab is covered too). The M1's `.trace` contains:
   - the computer's name;
   - the device UUID;
   - the full paths of the processes running at the time, including the home directory.
+
+  Nsight Compute reports hold the host name and IP addresses.
 
   Recordings are not committed. A report that needs one shows a screenshot of the timeline, checked for those fields (AGENTS.md sections 1 and 4).
 
