@@ -49,7 +49,7 @@ F has one rule of its own:
   - `block` is `vkWaitForFences`.
   - `spin` polls `vkGetFenceStatus`.
   - GPU time comes from timestamp queries.
-- **Rounds in flight** (`--inflight`) come in a second phase, with timeline semaphores.
+- **Rounds in flight** (`--inflight`) came in phase 3, with a ring of N + 1 command buffers and fences.
 
 **Portability:**
 - The code keeps platform parts apart, as cuda-lab does: Windows memory and tracking calls under `_WIN32`, POSIX `mmap` / `mprotect` elsewhere.
@@ -60,4 +60,4 @@ F has one rule of its own:
 
 1. **Skeleton.** Device, memory types, buffers, the integrate / spawn / count / read-pass / gather shaders, variants C (all upload policies), D, E and F; synchronous rounds. Exit: `make check LAB=vulkan-lab` passes, and the checksums equal cuda-lab's on the `check` cases. **Done 2026-12-04 21:05** ([findings_0412_2105.md](findings_0412_2105.md)).
 2. **Measurements.** Presets `crossover`, `blockfill`, `gather` and `rounds` with both waits, plus a `rebar` grid. Report against cuda-lab with the same workloads.
-3. **Rounds in flight** (`inflight`, `inflight-wide`) with timeline semaphores, if phase 2 makes F or multi-region copies a candidate for the decision map.
+3. **Rounds in flight** (`inflight`, `inflight-wide`), if phase 2 makes F or multi-region copies a candidate for the decision map. **Done 2026-12-04** with a ring of N + 1 command buffers and fences (no timeline semaphores needed: one queue, submission order). F with rounds in flight keeps its staging copies in CPU-visible VRAM ([findings_0412_2310.md](findings_0412_2310.md)).

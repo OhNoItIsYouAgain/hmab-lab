@@ -21,7 +21,7 @@ Shared by every agent working in this repository (Codex reads this file; `CLAUDE
 
 ## 3. The project runs on macOS and Windows
 
-- `metal-lab` runs on macOS (Apple Silicon). `cuda-lab` runs on Windows (tested) and Linux (not run yet). `vulkan-lab` runs on Windows (tested), Linux and macOS through MoltenVK (not run yet); it shares cuda-lab's CPU phase (`cuda-lab/src/cpu_phase.cpp`, built with the flags of `cuda-lab/cpu-flags.txt`), has variant F `rebar`, and has no rounds in flight yet (`docs/work/PLAN_vulkan.md`).
+- `metal-lab` runs on macOS (Apple Silicon). `cuda-lab` runs on Windows (tested) and Linux (not run yet). `vulkan-lab` runs on Windows (tested), Linux and macOS through MoltenVK (not run yet); it shares cuda-lab's CPU phase (`cuda-lab/src/cpu_phase.cpp`, built with the flags of `cuda-lab/cpu-flags.txt`), and has variant F `rebar`, also with rounds in flight (`docs/work/PLAN_vulkan.md`).
 - `common/` and `docs/hmab-protocol.md` are shared: code in `common/` must compile with clang (C++ and Metal), with MSVC and nvcc, and as HLSL with `dxc` (vulkan-lab). No POSIX-only or Windows-only API there; platform code stays in the labs.
 - Python scripts use the standard library only and `pathlib` for paths; they run with any Python 3.9+ on both systems.
 - Line endings are LF everywhere (repository and working trees), enforced by [.gitattributes](.gitattributes) regardless of `core.autocrlf`. Scripts that write files write LF themselves: `csv` writers get `lineterminator="\n"` (the default is CRLF on every OS) and text files are opened with `newline="\n"`. Never commit a whole-file line-ending rewrite together with a content change.

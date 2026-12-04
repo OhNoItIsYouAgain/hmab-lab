@@ -171,7 +171,10 @@ static void usage() {
         "                           slot range; the state does not depend on N (default 1)\n"
         "  --wait block|spin        CPU wait for the GPU: vkWaitForFences, or poll vkGetFenceStatus\n"
         "                           like a game render thread (default block)\n"
-        "  --inflight N             rounds in flight: only 0 in vulkan-lab so far\n"
+        "  --inflight N             rounds in flight, 0..16 (default 0: wait for every round). N >= 1:\n"
+        "                           the CPU decides on the readback of round g-N, writes into one of\n"
+        "                           N+1 staging copies, and a gather dispatch moves them into the state;\n"
+        "                           dual needs --upload gather --download readback; --state-mb <= 64\n"
         "dual only:\n"
         "  --upload full|spans|pages|gather  host->GPU copy policy; spans and pages: one region per range\n"
         "                              in one vkCmdCopyBuffer; gather: one dispatch reads the ranges from\n"
@@ -182,7 +185,8 @@ static void usage() {
         "  --page BYTES                tracking page, multiple of the OS page (default 16384)\n"
         "rebar: the CPU writes the state in VRAM and never reads it (CPU reads of BAR memory run below\n"
         "  0.1 GB/s); the count reads a host copy of the readback prefix, which the GPU copies after\n"
-        "  every round and the CPU also writes its prefix spans into\n"
+        "  every round and the CPU also writes its prefix spans into. With --inflight: the N+1 staging\n"
+        "  copies are in CPU-visible VRAM and the state in plain VRAM (C gather with VRAM staging)\n"
         "output:\n"
         "  --csv [--csv-header]     one CSV row instead of the human summary\n"
         "  --verify                compare final state with independent CPU integration (small runs)\n"
@@ -240,7 +244,13 @@ static Config parse_args(int argc, char** argv) {
     if (c.gpu_reads < 1 || c.gpu_reads > 256) die("--gpu-reads must be in 1..256");
     if (c.page < os_page || c.page % os_page) die("--page must be a multiple of the OS page (%zu)", os_page);
     if (c.inflight < 0 || c.inflight > 16) die("--inflight must be in 0..16");
-    if (c.inflight > 0) die("--inflight %d: rounds in flight are not implemented in vulkan-lab yet (PLAN_vulkan.md, phase 3)", c.inflight);
+    if (c.inflight > 0) {
+        // N + 1 staging copies of the state; the host copy of dual is never in sync in this mode.
+        if (c.state_mb > 64) die("--inflight needs --state-mb <= 64");
+        if (c.variant == Variant::Dual && (c.upload != Upload::Gather || c.download != Download::Readback))
+            die("--inflight with dual needs --upload gather --download readback");
+        if (c.track != Track::Soft) die("--inflight does not take --track");
+    }
     if (c.variant == Variant::Dual) {
         // A full or page-granular upload copies bytes the CPU did not write; they
         // are current on the host only if the whole state came back from the GPU.
@@ -486,6 +496,14 @@ struct Vk {
     VkQueryPool queries = VK_NULL_HANDLE;
     VkDescriptorPool dpool = VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
+    // --inflight N >= 1: a ring of N + 1 slots, each with its own command buffer, fence, timestamp
+    // pair and descriptor set; cmd points at the slot being recorded (main_cmd otherwise).
+    VkCommandBuffer main_cmd = VK_NULL_HANDLE;
+    std::vector<VkCommandBuffer> slot_cmd;
+    std::vector<VkFence> slot_fence;
+    std::vector<VkDescriptorSet> slot_set;
+    VkQueryPool slot_queries = VK_NULL_HANDLE;
+    static constexpr uint32_t kMaxSlots = 17;
 
     Vk() {
 #if defined(_WIN32)
@@ -561,6 +579,7 @@ struct Vk {
         VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         cai.commandPool = pool; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount = 1;
         VK(vkAllocateCommandBuffers(dev, &cai, &cmd));
+        main_cmd = cmd;
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         VK(vkCreateFence(dev, &fi, nullptr, &fence));
         VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
@@ -572,6 +591,8 @@ struct Vk {
             vkDeviceWaitIdle(dev);
             vkDestroyQueryPool(dev, queries, nullptr);
             vkDestroyFence(dev, fence, nullptr);
+            for (VkFence f : slot_fence) vkDestroyFence(dev, f, nullptr);
+            if (slot_queries) vkDestroyQueryPool(dev, slot_queries, nullptr);
             vkDestroyCommandPool(dev, pool, nullptr);
             if (dpool) vkDestroyDescriptorPool(dev, dpool, nullptr);
             for (VkPipeline p : {pipe.integrate, pipe.integrate_mapped, pipe.spawn, pipe.count, pipe.read_pass, pipe.gather})
@@ -715,9 +736,9 @@ struct Vk {
         pipe.count = pipeline(spv_count_positive, sizeof spv_count_positive, "count_positive");
         pipe.read_pass = pipeline(spv_read_pass, sizeof spv_read_pass, "read_pass");
         pipe.gather = pipeline(spv_gather, sizeof spv_gather, "gather");
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5};
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * (1 + kMaxSlots)};
         VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dpi.maxSets = 1; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
+        dpi.maxSets = 1 + kMaxSlots; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
         VK(vkCreateDescriptorPool(dev, &dpi, nullptr, &dpool));
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = dpool; ai.descriptorSetCount = 1; ai.pSetLayouts = &set_layout;
@@ -725,7 +746,63 @@ struct Vk {
     }
 
     // Recording and submission of one command buffer; finish() waits like the --wait mode.
+    void make_slots(uint32_t n) {
+        if (n > kMaxSlots) die("too many slots");
+        slot_cmd.resize(n); slot_fence.resize(n); slot_set.resize(n);
+        VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        cai.commandPool = pool; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount = n;
+        VK(vkAllocateCommandBuffers(dev, &cai, slot_cmd.data()));
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        for (auto& f : slot_fence) VK(vkCreateFence(dev, &fi, nullptr, &f));
+        VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = 2 * n;
+        VK(vkCreateQueryPool(dev, &qi, nullptr, &slot_queries));
+        std::vector<VkDescriptorSetLayout> layouts(n, set_layout);
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = dpool; ai.descriptorSetCount = n; ai.pSetLayouts = layouts.data();
+        VK(vkAllocateDescriptorSets(dev, &ai, slot_set.data()));
+    }
+    // Slot k may be recorded only after its previous round was waited for (wait_slot).
+    void begin_slot(uint32_t k) {
+        cmd = slot_cmd[k];
+        VK(vkResetCommandBuffer(cmd, 0));
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        VK(vkBeginCommandBuffer(cmd, &bi));
+        vkCmdResetQueryPool(cmd, slot_queries, 2 * k, 2);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, slot_queries, 2 * k);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &slot_set[k], 0, nullptr);
+        // Rounds run in submission order on one queue: this round's gather and integrate write the
+        // state that the previous round's integrate wrote and its readback copy read.
+        barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
+    void submit_slot(uint32_t k) {
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, slot_queries, 2 * k + 1);
+        VK(vkEndCommandBuffer(cmd));
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1; si.pCommandBuffers = &cmd;
+        VK(vkQueueSubmit(queue, 1, &si, slot_fence[k]));
+        cmd = main_cmd;
+    }
+    // Waits like the --wait mode; adds the wait and the slot's GPU interval.
+    void wait_slot(uint32_t k, Wait wait, FrameStats& s) {
+        auto t = Clock::now();
+        if (wait == Wait::Spin) {
+            VkResult r;
+            while ((r = vkGetFenceStatus(dev, slot_fence[k])) == VK_NOT_READY) {}
+            VK(r);
+        } else {
+            VK(vkWaitForFences(dev, 1, &slot_fence[k], VK_TRUE, UINT64_MAX));
+        }
+        s.wait_ms += ms_since(t);
+        VK(vkResetFences(dev, 1, &slot_fence[k]));
+        uint64_t ts[2];
+        VK(vkGetQueryPoolResults(dev, slot_queries, 2 * k, 2, sizeof ts, ts, sizeof ts[0], VK_QUERY_RESULT_64_BIT));
+        s.gpu_ms += (double)((ts[1] - ts[0]) & timestamp_mask) * timestamp_ms;
+    }
     void begin() {
+        cmd = main_cmd;
         VK(vkResetCommandBuffer(cmd, 0));
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -853,6 +930,13 @@ struct Run {
     HmabSlotRuns slot_runs;
     size_t max_items = 0;
     uint32_t n_items = 0;
+    // --inflight N >= 1: rings of N + 1, slot g mod (N + 1) for global round g: staging copies of
+    // the state (written by the CPU), item lists (read in place by gather), readback prefixes
+    // (filled by a GPU copy); rounds submitted but not yet retired, oldest first.
+    std::vector<Buffer> stage_ring, items_ring, readback;
+    std::deque<std::pair<uint64_t, uint32_t>> in_flight;
+    uint32_t cur_slot = 0;
+    uint32_t count_init = 0;  // the decision for rounds g < N: count over the initial state
     FaultTracker tracker;
 #ifdef _WIN32
     std::vector<void*> watched;  // GetWriteWatch output, one entry per OS page
@@ -863,6 +947,7 @@ struct Run {
         if (vk.dev) vkDeviceWaitIdle(vk.dev);
         if (tracking) remove_tracker(tracker);
         for (Buffer* b : {&host, &device, &counters, &items, &read_out}) b->destroy();
+        for (auto* ring : {&stage_ring, &items_ring, &readback}) for (Buffer& b : *ring) b.destroy();
         if (own) {
 #ifdef _WIN32
             VirtualFree(own, 0, MEM_RELEASE);
@@ -887,6 +972,8 @@ struct Run {
         host_len = page_bits.size() * c.page;
         std::vector<Particle> init(sh.particles);
         cpu_init(init.data(), sh.particles);
+        count_init = cpu_count(init.data(), sh.readback);
+        const bool rebar_inflight = c.variant == Variant::Rebar && c.inflight > 0;
         if (c.variant == Variant::Dual && c.track != Track::Soft) {
             // Own a whole reservation so protection never covers driver allocations; Vulkan
             // imports it (VK_EXT_external_memory_host).
@@ -914,7 +1001,7 @@ struct Run {
             cpu = (Particle*)host.map;
             memcpy(cpu, init.data(), sh.bytes);
         }
-        if (c.variant == Variant::Dual || c.variant == Variant::Gpu) {
+        if (c.variant == Variant::Dual || c.variant == Variant::Gpu || rebar_inflight) {
             device.create(vk, sh.bytes, vk.device_type);
             Buffer staging;
             staging.create(vk, sh.bytes, vk.host_type);
@@ -924,7 +1011,9 @@ struct Run {
         }
         if (c.variant == Variant::ZeroCopy && vk.subgroup_size != 32)
             die("zerocopy's integrate_mapped needs a subgroup size of 32 (device: %u)", vk.subgroup_size);
-        if (c.variant == Variant::Rebar) {
+        if (c.variant == Variant::Rebar && vk.bar_type == UINT32_MAX)
+            die("--variant rebar: no DEVICE_LOCAL|HOST_VISIBLE memory type (resizable BAR off?)");
+        if (c.variant == Variant::Rebar && !rebar_inflight) {
             if (vk.bar_type == UINT32_MAX) die("--variant rebar: no DEVICE_LOCAL|HOST_VISIBLE memory type (resizable BAR off?)");
             device.create(vk, sh.bytes, vk.bar_type);
             cpu = (Particle*)device.map;
@@ -932,8 +1021,19 @@ struct Run {
             host.create(vk, (size_t)sh.readback * HMAB_PARTICLE_BYTES, vk.host_type);
             memcpy(host.map, init.data(), (size_t)sh.readback * HMAB_PARTICLE_BYTES);
         }
-        if (c.variant == Variant::Gpu) counters.create(vk, (size_t)c.rounds * sizeof(uint32_t), vk.device_type);
-        if (c.variant == Variant::Dual && c.upload == Upload::Gather) {
+        if (c.variant == Variant::Gpu && c.inflight == 0) counters.create(vk, (size_t)c.rounds * sizeof(uint32_t), vk.device_type);
+        if (c.variant == Variant::Gpu && c.inflight > 0) {
+            // Ring: slot g mod (N + 1) holds the decision of round g; rounds g < N use the
+            // initial state's count, later slots are written by the count after round g - N.
+            size_t bytes = ((size_t)c.inflight + 1) * sizeof(uint32_t);
+            counters.create(vk, bytes, vk.device_type);
+            Buffer init_ring;
+            init_ring.create(vk, bytes, vk.host_type);
+            for (int k = 0; k <= c.inflight; ++k) ((uint32_t*)init_ring.map)[k] = count_init;
+            copy_now(init_ring, counters, bytes);
+            init_ring.destroy();
+        }
+        if (c.variant == Variant::Dual && c.upload == Upload::Gather && c.inflight == 0) {
             // Every range is whole slots; each adds at most one item shorter than kGatherChunk.
             max_items = (size_t)sh.slots + sh.bytes / kGatherChunk + 1;
             items.create(vk, max_items * sizeof(GatherItem), vk.host_type);  // read in place by the shader
@@ -952,6 +1052,7 @@ struct Run {
             w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &info[i];
         }
         vkUpdateDescriptorSets(vk.dev, 5, w, 0, nullptr);
+        if (c.inflight > 0 && c.variant != Variant::Gpu) setup_slots(state);
 #ifdef _WIN32
         if (own && c.track == Track::Writewatch) watched.resize(host_len / os_page_size());
 #endif
@@ -960,6 +1061,44 @@ struct Run {
             tracker.page = c.page; tracker.dirty = page_bits.data();
             install_tracker(tracker); tracking = true;
         }
+    }
+
+    // --inflight N >= 1, variants C, D and F: the rings and one descriptor set per slot (0 state,
+    // 2 the slot's items, 3 the slot's staging copy). F keeps its staging copies in CPU-visible
+    // VRAM, so the gather reads VRAM instead of system memory over PCIe.
+    void setup_slots(const Buffer& state) {
+        const uint32_t n = (uint32_t)c.inflight + 1;
+        max_items = (size_t)sh.slots + sh.bytes / kGatherChunk + 1;
+        const uint32_t staging_type = c.variant == Variant::Rebar ? vk.bar_type : vk.host_type;
+        stage_ring.resize(n); items_ring.resize(n); readback.resize(n);
+        vk.make_slots(n);
+        for (uint32_t k = 0; k < n; ++k) {
+            stage_ring[k].create(vk, sh.bytes, staging_type);
+            items_ring[k].create(vk, max_items * sizeof(GatherItem), vk.host_type);
+            readback[k].create(vk, (size_t)sh.readback * HMAB_PARTICLE_BYTES, vk.host_type);
+            const Buffer* bind[5] = {&state, &read_out, &items_ring[k], &stage_ring[k], &read_out};
+            VkDescriptorBufferInfo info[5];
+            VkWriteDescriptorSet w[5];
+            for (int i = 0; i < 5; ++i) {
+                info[i] = {bind[i]->buf, 0, VK_WHOLE_SIZE};
+                w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                w[i].dstSet = vk.slot_set[k]; w[i].dstBinding = (uint32_t)i; w[i].descriptorCount = 1;
+                w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &info[i];
+            }
+            vkUpdateDescriptorSets(vk.dev, 5, w, 0, nullptr);
+        }
+    }
+    // Wait until every submitted round <= k has completed, oldest first; each round's GPU
+    // interval is counted once, when it is retired.
+    void wait_until(uint64_t k, FrameStats& s) {
+        while (!in_flight.empty() && in_flight.front().first <= k) {
+            vk.wait_slot(in_flight.front().second, c.wait, s);
+            in_flight.pop_front();
+        }
+    }
+    void drain() {
+        FrameStats ignored;
+        wait_until(UINT64_MAX, ignored);
     }
 
     // --gpu-reads N: N-1 read-only passes over the state; the integrate pass is the N-th.
@@ -985,9 +1124,11 @@ struct Run {
     }
 
     void upload_ranges(FrameStats& s) {
+        // With rounds in flight every variant stages its writes and gathers them (D and F included).
+        const Upload policy = c.inflight > 0 ? Upload::Gather : c.upload;
         ranges.clear();
-        if (c.upload == Upload::Full) ranges.push_back({0, sh.bytes});
-        else if (c.upload == Upload::Spans || c.upload == Upload::Gather) {
+        if (policy == Upload::Full) ranges.push_back({0, sh.bytes});
+        else if (policy == Upload::Spans || policy == Upload::Gather) {
             for (const HmabSlotRun& run : slot_runs.build(slots.data(), slots.size()))
                 ranges.push_back({(size_t)run.first * c.span, (size_t)run.count * c.span});
         } else {
@@ -1011,9 +1152,9 @@ struct Run {
             page_runs(page_bits, c.page, sh.bytes, ranges);
         }
         for (const auto& range : ranges) s.up_bytes += (double)range.length;
-        if (c.upload == Upload::Gather) {  // the item list; its 8 bytes per item are not in up_mb
+        if (policy == Upload::Gather) {  // the item list; its 8 bytes per item are not in up_mb
             n_items = 0;
-            GatherItem* list = (GatherItem*)items.map;
+            GatherItem* list = (GatherItem*)(c.inflight > 0 ? items_ring[cur_slot].map : items.map);
             for (const auto& range : ranges)
                 for (size_t o = 0; o < range.length; o += kGatherChunk) {
                     if (n_items == max_items) die("gather: item list overflow");
@@ -1035,8 +1176,57 @@ struct Run {
         std::fill(page_bits.begin(), page_bits.end(), uint8_t{0});
     }
 
+    // --inflight N >= 1, variants C, D and F. Round g: the CPU writes into staging slot g mod (N+1)
+    // (free once round g-N-1 is done), decides on the readback of round g-N, and submits
+    // gather -> integrate -> readback copy without waiting for it.
+    void inflight_round(uint32_t f, uint32_t r, FrameStats& s) {
+        const uint64_t N = (uint64_t)c.inflight, gi = (uint64_t)f * c.rounds + r;
+        const uint32_t slot = (uint32_t)(gi % (N + 1));
+        if (gi >= N + 1) wait_until(gi - N - 1, s);
+
+        auto t = Clock::now();
+        cpu_mutate((Particle*)stage_ring[slot].map, sh, f, r, slots, c.threads);
+        s.cpu_ms += ms_since(t);
+
+        t = Clock::now();
+        cur_slot = slot;
+        upload_ranges(s);
+        s.track_ms += ms_since(t);
+
+        if (gi >= N) wait_until(gi - N, s);
+        t = Clock::now();
+        uint32_t count = gi >= N ? cpu_count((const Particle*)readback[(size_t)((gi - N) % (N + 1))].map, sh.readback) : count_init;
+        s.cpu_ms += ms_since(t);
+
+        t = Clock::now();
+        const Buffer& state = c.variant == Variant::ZeroCopy ? host : device;
+        vk.begin_slot(slot);
+        if (n_items) {  // 1 command: the gather dispatch reads the slot's item list in place
+            uint32_t push[8] = {n_items};
+            vk.dispatch(vk.pipe.gather, (uint64_t)n_items * 32, push);
+            vk.compute_to_compute();
+        }
+        record_reads();
+        record_integrate(count);
+        size_t down = (size_t)sh.readback * HMAB_PARTICLE_BYTES;
+        if (down) {
+            vk.barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            copy_region(vk.cmd, state, readback[slot], 0, down);
+            vk.barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+        }
+        vk.submit_slot(slot);
+        in_flight.emplace_back(gi, slot);
+        s.encode_ms += ms_since(t);
+        s.copy_cmds += (n_items ? 1.0 : 0.0) + (down ? 1 : 0);
+        s.down_bytes += (double)down;
+    }
+
     void frame(uint32_t f, FrameStats& s) {
         if (c.variant == Variant::Gpu) { gpu_frame(f, s); return; }
+        if (c.inflight > 0) {
+            for (int r = 0; r < c.rounds; ++r) inflight_round(f, (uint32_t)r, s);
+            return;
+        }
         const bool dual = c.variant == Variant::Dual, rebar = c.variant == Variant::Rebar;
         const size_t prefix = (size_t)sh.readback * HMAB_PARTICLE_BYTES;
         for (int r = 0; r < c.rounds; ++r) {
@@ -1101,6 +1291,7 @@ struct Run {
     }
 
     void gpu_frame(uint32_t f, FrameStats& s) {
+        if (c.inflight > 0) { gpu_frame_inflight(f, s); return; }
         auto t = Clock::now();
         vk.begin();
         vkCmdFillBuffer(vk.cmd, counters.buf, 0, (VkDeviceSize)c.rounds * sizeof(uint32_t), 0);
@@ -1119,6 +1310,38 @@ struct Run {
             }
             record_reads();
             record_integrate(0, r);
+            vk.compute_to_compute();
+        }
+        vk.finish(s, t, c.wait);
+    }
+
+    // Round g integrates with ring[g mod (N+1)]; after it, the count over the new state's prefix
+    // goes to ring[(g+N) mod (N+1)], the decision of round g+N (that slot belonged to round g-1,
+    // already integrated). Same semantics as C, D and F in this mode.
+    void gpu_frame_inflight(uint32_t f, FrameStats& s) {
+        const uint64_t N = (uint64_t)c.inflight;
+        auto t = Clock::now();
+        vk.begin();
+        for (int r = 0; r < c.rounds; ++r) {
+            const uint64_t gi = (uint64_t)f * c.rounds + r;
+            const uint32_t use = (uint32_t)(gi % (N + 1)), next = (uint32_t)((gi + N) % (N + 1));
+            if (sh.spans) {
+                uint32_t push[8] = {f, (uint32_t)r, sh.spans, sh.span_particles, sh.slots};
+                vk.dispatch(vk.pipe.spawn, (uint64_t)sh.spans * sh.span_particles, push);
+                vk.compute_to_compute();
+            }
+            record_reads();
+            record_integrate(0, (int)use);
+            // The fill overwrites a counter the previous round's integrate read.
+            vk.barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+            vkCmdFillBuffer(vk.cmd, counters.buf, (VkDeviceSize)next * sizeof(uint32_t), sizeof(uint32_t), 0);
+            vk.barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+            if (sh.readback) {
+                uint32_t push[8] = {sh.readback, next};
+                vk.dispatch(vk.pipe.count, sh.readback, push);
+            }
             vk.compute_to_compute();
         }
         vk.finish(s, t, c.wait);
@@ -1144,13 +1367,19 @@ static void verify(const Config& c, const Shape& sh, const std::vector<Particle>
     std::vector<Particle> state(sh.particles);
     std::vector<uint32_t> slots;
     cpu_init(state.data(), sh.particles);
+    // --inflight N >= 1: the decision of round g is the count after round g - N (initial state
+    // for g < N), kept in a queue of the last N counts; the writes are applied in place.
+    std::deque<uint32_t> lagged((size_t)c.inflight, cpu_count(state.data(), sh.readback));
     for (int f = 0; f < c.warmup + c.frames; ++f) for (int r = 0; r < c.rounds; ++r) {
         cpu_mutate(state.data(), sh, (uint32_t)f, (uint32_t)r, slots, 1);
-        uint32_t count = cpu_count(state.data(), sh.readback);
+        uint32_t count;
+        if (c.inflight == 0) count = cpu_count(state.data(), sh.readback);
+        else { count = lagged.front(); lagged.pop_front(); }
         for (auto& q : state) for (int step = 0; step < c.work; ++step) for (uint32_t k = 0; k < 3; ++k) {
             q.vel[k] = std::fma(hmab_center(count, k) - q.pos[k], HMAB_DT, q.vel[k]) * HMAB_DAMP;
             q.pos[k] = std::fma(q.vel[k], HMAB_DT, q.pos[k]);
         }
+        if (c.inflight > 0) lagged.push_back(cpu_count(state.data(), sh.readback));
     }
     if (memcmp(state.data(), actual.data(), sh.bytes)) {
         for (size_t i = 0; i < state.size(); ++i)
@@ -1191,6 +1420,7 @@ int main(int argc, char** argv) {
             s.frame_ms = ms_since(t);
             if (f >= c.warmup) frames.push_back(s);
         }
+        run.drain();
         auto state = run.final_state();
         sum = fnv1a(state.data(), sh.bytes);
         if (c.verify) verify(c, sh, state);

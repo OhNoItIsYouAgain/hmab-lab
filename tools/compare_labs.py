@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from figures import newest, WORKLOAD  # noqa: E402
 
 PRESETS = ["ab", "rounds", "state", "recomp", "dispatches", "crossover", "latency", "blockfill", "tracking",
-           "gpureads", "gather"]
+           "gpureads", "gather", "inflight", "inflight-wide"]
 
 
 def compare(preset, wait):

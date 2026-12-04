@@ -23,7 +23,11 @@ The frame index counts from 0 including warmup.
 
 ### Rounds in flight (`--inflight N`, added 2026-12-04)
 
-vulkan-lab has no rounds in flight yet: `--inflight` above 0 exits with code 2.
+vulkan-lab (added 2026-12-04, phase 3) has the same mode:
+- Each slot has its own command buffer, fence and timestamp pair.
+- The gather is one dispatch that reads the slot's item list in place, so `copy_cmds` counts 1 for it, as on metal.
+- **F with rounds in flight** is vulkan-lab only. Its N + 1 staging copies are in CPU-visible VRAM and the state in plain VRAM, so the gather reads VRAM instead of system memory. It is C gather with the staging in VRAM; the double write of synchronous F disappears, since the count reads the lagged readback.
+- At `--inflight 0` F is the synchronous variant above.
 
 `--inflight 0` (default) is the synchronous round above. With `--inflight N`, 1 <= N <= 16, up to N rounds are in flight and the CPU no longer waits for every round. Design and reasons: `docs/work/PLAN_inflight.md`.
 
@@ -105,7 +109,7 @@ Every sweep takes `WAIT=block|spin` (default `block`) and `FRAMES` / `WARMUP` (d
 | `rebar` | vulkan-lab only: F against C spans, C gather and E, on the `crossover` grid and the `blockfill` grid (spans 256 B and 4 KiB, readback 0) |
 | `gather` | exact ranges by one gather kernel vs one copy command per range (`--upload gather` vs `spans`), on the `blockfill` grid (download full) and the `crossover` grid (64 KiB spans) |
 
-vulkan-lab has all presets except `inflight` and `inflight-wide`, plus `rebar`. `--upload gather` is not in the grids that run every policy (`ab`, `recomp`), so their rows stay as before; `make check` includes it in the checksum invariant.
+vulkan-lab has all presets plus `rebar`; its `inflight` and `inflight-wide` have an F row as well. `--upload gather` is not in the grids that run every policy (`ab`, `recomp`), so their rows stay as before; `make check` includes it in the checksum invariant.
 
 ## Use cases (`make usecase USECASE=...`)
 
