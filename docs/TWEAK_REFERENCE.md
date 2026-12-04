@@ -47,6 +47,42 @@ These are the documents to give an agent as context before it audits or refactor
 - **CPU writes straight into VRAM (Resizable BAR)** beat every copy path on the `blockfill` grid in 30 of 36 cases. They do not scale past one writer thread, CPU reads from that memory run below 0.1 GB/s, and on Windows 10 only Vulkan and D3D12 (through NVAPI) reach it ([summary](summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram)).
 - **Write tracking:** `GetWriteWatch` scales with writer threads and costs less than page-fault tracking in every case measured ([summary section 5](summary.md#5-finding-what-changed-is-the-expensive-part)).
 
+## Profiling HMAB itself with NVIDIA's and Apple's tools
+
+Can the profilers above analyse this benchmark and suggest fixes? Partly. They find code-level patterns and attach generic advice. They do not answer the design questions HMAB measures. The tool descriptions below come from general knowledge of the tools: none of them has been run on HMAB yet, and their current documentation was not checked [UNVERIFIED].
+
+| Tool | Fits HMAB? | What it shows |
+|---|---|---|
+| Nsight Graphics (GPU Trace) | **No** for cuda-lab | Frame profiler for D3D12, Vulkan and OpenGL; cuda-lab is plain CUDA with no rendered frames. It would fit a future Vulkan lab (step 4) |
+| Nsight Systems | **Yes**, the best fit | Timeline of CPU threads, CUDA API calls, copies, kernels and the gaps between them: who waits for whom, and what each call costs. Its analysis rules flag patterns such as many small copies, synchronous calls that block the CPU, GPU idle gaps and low GPU utilization, each with short advice |
+| Nsight Compute | Yes, per kernel | One kernel in depth: memory access efficiency, occupancy, registers. Its guided analysis flags patterns such as inefficient global stores, with an estimate of the loss |
+| Xcode Instruments, Metal System Trace (M1) | Yes | Timeline of CPU threads, command buffers and GPU work on the M1 |
+| Xcode GPU debugger (M1) | Partly | Frame capture with performance hints, aimed at rendering; usable on compute command buffers |
+
+What they would likely have caught here, and what they would not:
+
+- **Likely caught:**
+  - the thousands of `cudaMemcpyAsync` calls per round, the cost that the gather kernel removed ([findings_0412_1205.md](work/findings_0412_1205.md));
+  - the GPU idling while the CPU waits after every round, the cost that rounds in flight hide;
+  - the half-line stores of the first zero-copy kernel in step 1b. We found those by reading the machine code ([findings_0412_0810.md](work/findings_0412_0810.md)); Nsight Compute's memory analysis flags exactly this kind of store.
+- **Not answered:** whether to copy, read over PCIe or write through ReBAR; whether to pipeline rounds; how unified memory compares. Those are comparisons between designs, which is what HMAB's matched runs and checksums are for. The profilers' advice stays generic ("merge small copies", "avoid synchronization").
+
+Practical notes: all of these are free, official tools. Nsight Compute on Windows needs access to the GPU performance counters: either a setting in the NVIDIA Control Panel (developer settings, allow access to GPU performance counters for all users) or running it as administrator.
+
+### Proposed target: `make profile` (not implemented)
+
+One configuration recorded to a file that can be opened in the tool's GUI. The profile sits next to the CSV numbers in a report as a picture of the timeline; it is not a measurement and does not replace them (profilers add overhead).
+
+- Interface, the same in both labs: `make profile ARGS="..."` runs the lab's binary once with the given flags and writes `results/profile-<stamp>.<ext>`. A JSON next to it records the flags and the environment, as for sweeps. `build.ps1 -Action profile` mirrors it on Windows.
+- metal-lab (checked: the template exists in Xcode 27.2):
+  `xcrun xctrace record --template 'Metal System Trace' --output results/profile-<stamp>.trace --launch -- build/hmab <ARGS>`
+- cuda-lab, timeline:
+  `nsys profile --trace=cuda,osrt --output results/profile-<stamp> build/hmab.exe <ARGS>`
+  Optionally `nsys analyze` on the result for the rule-based findings. Exact rule names to be taken from `nsys analyze --help` on the PC.
+- cuda-lab, one kernel (optional `STEP=kernel`):
+  `ncu --set full --kernel-name <name> --launch-count 1 --export results/profile-<stamp> build/hmab.exe <ARGS>`
+- Profile files can be large. They go to `results/` but are committed only when a report uses one; otherwise they are listed in `.gitignore`. Before committing one, check it for user names and paths: trace files can contain the executable's full path, the host name and environment variables (AGENTS.md section 1).
+
 ## Sources
 
 - [NVIDIA: Vulkan Dos and Don'ts](https://developer.nvidia.com/blog/vulkan-dos-donts)
