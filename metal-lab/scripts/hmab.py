@@ -42,6 +42,8 @@ VARIANTS = {
 # variant (ab, recomp) stay equal across labs; make check includes it, preset "gather" runs it.
 GATHER = ["--variant", "dual", "--upload", "gather", "--download", "readback"]
 CHECKED = {**VARIANTS, "B dual gather": GATHER}
+# --inflight N >= 1 (rounds in flight): every variant stages its writes; dual only with gather.
+INFLIGHT_VARIANTS = {"A uma": VARIANTS["A uma"], "B dual gather": GATHER, "E gpu": VARIANTS["E gpu"]}
 
 CHECK_CASES = [
     ["--dirty", "0.2", "--span", "256", "--readback", "1.0"],
@@ -93,6 +95,20 @@ def check():
     ok = set(reads.values()) == {seen[" ".join(case)]}
     failed |= not ok
     print(f"{'OK  ' if ok else 'FAIL'} --gpu-reads 3, {' '.join(case)}: {sorted(set(reads.values()))}", flush=True)
+    # Rounds in flight: one state per N across variants, different states for different N
+    # (the CPU decides on older GPU results), and the extra knobs must not change it.
+    for case in CHECK_CASES[:2]:
+        per_n = {}
+        for n in ("1", "2", "4"):
+            sums = {name: run(base + case + v + ["--inflight", n])["checksum"] for name, v in INFLIGHT_VARIANTS.items()}
+            extra = run(base + case + GATHER + ["--inflight", n, "--threads", "2", "--wait", "spin", "--gpu-reads", "2"])["checksum"]
+            ok = len(set(sums.values())) == 1 and extra in sums.values()
+            failed |= not ok
+            per_n[n] = next(iter(sums.values()))
+            print(f"{'OK  ' if ok else 'FAIL'} --inflight {n}, {' '.join(case)}: {sorted(set(sums.values()) | {extra})}", flush=True)
+        ok = len(set(per_n.values())) == len(per_n) and seen[" ".join(case)] not in per_n.values()
+        failed |= not ok
+        print(f"{'OK  ' if ok else 'FAIL'} --inflight 0/1/2/4 give different states, {' '.join(case)}", flush=True)
     sys.exit(1 if failed else 0)
 
 
@@ -117,6 +133,7 @@ TRACKING_GRID = [(span, d, t) for span in ["256", "4096"] for d in ["0.02", "0.2
 # frame. Zero-copy (D) pays a PCIe pass per read; copy-to-VRAM (C) pays the copy once and
 # reads VRAM. One round per frame, the whole state rewritten in 64 KiB spans, no readback.
 GPUREADS_COMMON = ["--rounds", "1", "--span", "65536", "--dirty", "1.0", "--readback", "0"]
+INFLIGHT_N = ["0", "1", "2", "4", "8", "16"]
 GPUREADS_GRID = [(mb, n) for mb in ["1", "4", "16", "64"] for n in ["1", "2", "4", "8", "16", "32"]]
 
 PRESETS = {
@@ -158,6 +175,12 @@ PRESETS = {
               + [(n, ["--state-mb", "32", "--rounds", "8", "--span", "65536", "--dirty", d, "--readback", rb] + v)
                  for rb in ["0.0", "0.25", "0.5", "1.0"] for d in ["0.05", "0.2", "0.5"]
                  for n, v in [("B dual spans", VARIANTS["B dual spans"]), ("B dual gather", GATHER)]],
+    # Rounds in flight (step 3e, docs/work/PLAN_inflight.md): N = 0 is the synchronous mode.
+    "inflight": [(n, ["--state-mb", "32", "--rounds", "8", "--span", span, "--dirty", d, "--readback", rb, "--inflight", k] + v)
+                 for span in ["65536", "4096"] for d in ["0.05", "0.2"] for rb in ["0.05", "0.25"]
+                 for k in INFLIGHT_N for n, v in INFLIGHT_VARIANTS.items()]
+                + [(n, ["--state-mb", "1", "--rounds", "32", "--dirty", "0.05", "--readback", "0.05", "--inflight", k] + v)
+                   for k in INFLIGHT_N for n, v in INFLIGHT_VARIANTS.items()],
     "gpureads": [(name, GPUREADS_COMMON + ["--state-mb", mb, "--gpu-reads", n] + VARIANTS[name])
                  for mb, n in GPUREADS_GRID for name in ["A uma", "B dual spans", "E gpu"]],
 }
@@ -185,7 +208,7 @@ def sweep(preset, frames=60, warmup=10, wait="block"):
 
     # Retained performance: GPU-only frame time / variant frame time for the same workload.
     def key(r):
-        return (r["state_mb"], r["rounds"], r["dirty"], r["span"], r["readback"], r["dispatches"])
+        return (r["state_mb"], r["rounds"], r["dirty"], r["span"], r["readback"], r["dispatches"], r["inflight"])
 
     base = {key(r): float(r["frame_ms_med"]) for r in rows if r["variant"] == "gpu"}
     hdr = ["label", "state_mb", "rounds", "dispatches"] + COLUMNS + ["retained"]
