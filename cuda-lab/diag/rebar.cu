@@ -12,8 +12,8 @@
 //   read_nt  the same with MOVNTDQA streaming loads (the instruction meant for reading
 //            write-combined memory)
 //   count    hmab_cpu_count over the buffer: the HMAB readback reduction (4 of 32 bytes)
-//   mutate   hmab_cpu_mutate of one round (src/cpu_phase.cpp, built by cl here), per
-//            workload, on T threads
+//   mutate   hmab_cpu_mutate of one round (src/cpu_phase.cpp, built as in hmab.exe for
+//            rebar.exe, as in hmab-msvc.exe for rebar-msvc.exe), per workload, on T threads
 //   upload   after the mutate on pinned memory: the ranges variant C spans would copy
 //            (merged spans, cudaMemcpyAsync each, then sync), timed on the CPU
 //   copy     one cudaMemcpyAsync of the whole buffer, pinned -> VRAM, for reference
@@ -25,7 +25,12 @@
 //   cuda-spans     hmab_cpu_mutate into pinned RAM, then one cudaMemcpyAsync per merged written
 //                  range (as variant C spans), stream sync
 //   cuda-blocks    the same, one cudaMemcpyAsync per run of dirty 64 KiB blocks (C pages)
-//   vk-spans-cmds     hmab_cpu_mutate into a Vulkan host buffer, then one vkCmdCopyBuffer per
+//   cuda-gather-spans   hmab_cpu_mutate into pinned RAM, then the merged ranges, split into
+//                       items of at most 4 KiB, are uploaded as one list (one cudaMemcpyAsync)
+//                       and one gather kernel launch copies them: one warp per item reads the
+//                       pinned RAM over PCIe (16-byte loads) and writes VRAM; stream sync
+//   cuda-gather-blocks  the same with the runs of dirty 64 KiB blocks
+//   vk-spans-cmds    hmab_cpu_mutate into a Vulkan host buffer, then one vkCmdCopyBuffer per
 //                     merged range (one region each), one submit, fence wait
 //   vk-spans-regions  the same ranges as the regions of a single vkCmdCopyBuffer
 //   vk-blocks-regions the runs of dirty 64 KiB blocks as regions of a single vkCmdCopyBuffer
@@ -469,6 +474,19 @@ static void bw(Vk& vk) {
 // ---- blockfill grid ----------------------------------------------------------------
 enum class Store { Memcpy, Stream };
 
+// Paths cuda-gather-*: one item = up to kGatherChunk bytes of one range (offsets and lengths
+// are multiples of 32 bytes). One warp per item, so an item list of a few large ranges still
+// keeps thousands of PCIe reads in flight.
+struct GatherItem { uint32_t off, len; };
+static const size_t kGatherChunk = 4096;
+__global__ void gather_kernel(const GatherItem* __restrict__ items, uint32_t n, const int4* __restrict__ src,
+                              int4* __restrict__ dst) {
+    uint32_t w = (blockIdx.x * blockDim.x + threadIdx.x) / 32, lane = threadIdx.x % 32;
+    if (w >= n) return;
+    GatherItem it = items[w];
+    for (uint32_t i = it.off / 16 + lane, e = (it.off + it.len) / 16; i < e; i += 32) dst[i] = src[i];
+}
+
 // The spans of (f, r) in slot range [lo, hi), generated like cpu_phase.cpp's mutate_range
 // (bit-identical values) into an L1-resident buffer, then copied into dst span by span.
 static void mutate_staged(char* dst, const CpuShape& sh, uint32_t f, uint32_t r, uint32_t* slots,
@@ -513,6 +531,15 @@ static void blockfill(Vk& vk) {
     CUDA(cudaMalloc((void**)&vram, state));
     cudaStream_t stream;
     CUDA(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    // cuda-gather-*: the kernel reads the pinned state through its device address; the item
+    // list is built in pinned memory and uploaded to a device buffer each round.
+    char* pinned_dev = nullptr;
+    CUDA(cudaHostGetDevicePointer((void**)&pinned_dev, pinned, 0));
+    const size_t max_items = 2 * state / 256;  // items are >= 256 bytes; x2 for split remainders
+    GatherItem *items_host = nullptr, *items_dev = nullptr;
+    CUDA(cudaHostAlloc((void**)&items_host, max_items * sizeof(GatherItem), cudaHostAllocDefault));
+    CUDA(cudaMalloc((void**)&items_dev, max_items * sizeof(GatherItem)));
+    std::vector<char> vram_back(state);  // VRAM read back for the gather check
     memset(bar.ptr, 0, state); _mm_sfence();
     memset(pinned, 0, state);
     memset(vc.host, 0, state);
@@ -531,7 +558,8 @@ static void blockfill(Vk& vk) {
         }
     };
     const char* paths[] = {"rebar-direct", "rebar-memcpy", "rebar-nt", "cuda-spans", "cuda-blocks",
-                           "vk-spans-cmds", "vk-spans-regions", "vk-blocks-regions"};
+                           "cuda-gather-spans", "cuda-gather-blocks", "vk-spans-cmds", "vk-spans-regions",
+                           "vk-blocks-regions"};
     for (size_t span : spans_b) for (const char* dtext : dirties) for (unsigned t : thread_counts) {
         double dirty = atof(dtext);
         CpuShape cs{};
@@ -545,7 +573,11 @@ static void blockfill(Vk& vk) {
             std::vector<double> cpu, prep, issue, copy, total;
             double copy_mb = 0, copies = 0;
             bool cuda = !strncmp(path, "cuda", 4), vkp = !strncmp(path, "vk", 2);
-            bool blocks = strstr(path, "blocks") != nullptr;
+            bool blocks = strstr(path, "blocks") != nullptr, gather = strstr(path, "gather") != nullptr;
+            uint32_t n_items = 0;
+            // The cuda-* paths before this one leave the same bytes in VRAM (same rounds):
+            // clear it, so the check after the loop sees only what the gather kernel wrote.
+            if (gather) CUDA(cudaMemset(vram, 0xA5, state));
             for (int rep = -1; rep < reps; ++rep) {  // rep -1: warmup
                 uint32_t round = (uint32_t)(rep + 1);
                 auto t0 = Clock::now();
@@ -564,8 +596,25 @@ static void blockfill(Vk& vk) {
                 if (cuda || vkp) {
                     auto t1 = Clock::now();
                     if (blocks) block_runs(slots, span); else span_ranges(slots, span, ranges);
+                    if (gather) {  // building the item list is part of this path's preparation
+                        n_items = 0;
+                        for (auto& rg : ranges)
+                            for (size_t o = 0; o < rg.second; o += kGatherChunk) {
+                                if (n_items == max_items) die("gather: item list too long");
+                                items_host[n_items++] = {(uint32_t)(rg.first + o), (uint32_t)std::min(kGatherChunk, rg.second - o)};
+                            }
+                    }
                     p = ms_since(t1);
-                    if (cuda) {
+                    if (gather) {
+                        auto t2 = Clock::now();
+                        CUDA(cudaMemcpyAsync(items_dev, items_host, n_items * sizeof(GatherItem), cudaMemcpyHostToDevice, stream));
+                        const unsigned threads = 256, warps = threads / 32;
+                        gather_kernel<<<(n_items + warps - 1) / warps, threads, 0, stream>>>(items_dev, n_items, (const int4*)pinned_dev, (int4*)vram);
+                        CUDA(cudaGetLastError());
+                        is = ms_since(t2);
+                        CUDA(cudaStreamSynchronize(stream));
+                        x = ms_since(t2);
+                    } else if (cuda) {
                         auto t2 = Clock::now();
                         for (auto& rg : ranges) CUDA(cudaMemcpyAsync(vram + rg.first, pinned + rg.first, rg.second, cudaMemcpyHostToDevice, stream));
                         is = ms_since(t2);
@@ -584,6 +633,13 @@ static void blockfill(Vk& vk) {
             if (vkp && t == 1 && !strcmp(dtext, "0.01")) {
                 vc.verify(ranges);  // last round's ranges, copied from the current host bytes
                 fprintf(stderr, "rebar: span %zu: %s copies verified in VRAM\n", span, path);
+            }
+            if (gather) {  // every row: the last round's ranges must hold the current pinned bytes
+                CUDA(cudaMemcpy(vram_back.data(), vram, state, cudaMemcpyDeviceToHost));
+                for (auto& rg : ranges)
+                    if (memcmp(vram_back.data() + rg.first, pinned + rg.first, rg.second)) die("gather: VRAM differs from the source");
+                if (t == 1 && !strcmp(dtext, "0.01"))
+                    fprintf(stderr, "rebar: span %zu: %s copies verified in VRAM (%u items; checked in every row)\n", span, path, n_items);
             }
             printf("%zu,%s,%u,%s,%.4f,%.3f,%.0f,%.4f,%.4f,%.4f,%.4f,%.4f\n", span, dtext, t, path, (double)cs.spans * span / kMB,
                    copy_mb, copies, median(cpu), median(prep), median(issue), median(copy), median(total));
@@ -604,6 +660,8 @@ static void blockfill(Vk& vk) {
         }
     }
     CUDA(cudaStreamDestroy(stream));
+    CUDA(cudaFree(items_dev));
+    CUDA(cudaFreeHost(items_host));
     CUDA(cudaFree(vram));
     CUDA(cudaFreeHost(pinned));
 }

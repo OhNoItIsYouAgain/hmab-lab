@@ -118,7 +118,8 @@ page is padded, while copies and checksums stop at the actual particle state siz
 `make diag STEP=rebar` (after `make diag STEP=build`) measures how fast the CPU writes and
 reads CPU-visible VRAM, the Resizable BAR window, against pinned and pageable RAM, and runs
 the `blockfill` grid with three ways of writing into VRAM against RAM + per-range or
-per-64 KiB-block copies, issued through CUDA and through Vulkan (one command per range or
+per-64 KiB-block copies, issued through CUDA (one `cudaMemcpyAsync` per range, or one gather
+kernel that reads all ranges from pinned RAM) and through Vulkan (one command per range or
 all ranges as regions of one command). `build/diag/rebar.exe info` prints the Vulkan memory types and
 whether the driver lets that memory be exported (stored in the result JSON). `rebar.exe` links
 the CPU phase built like `hmab.exe`'s (clang-cl, `cpu-flags.txt`); `rebar-msvc.exe` links the

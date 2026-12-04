@@ -1,0 +1,68 @@
+test,mem,workload,threads,mb,ms_med,gbps
+write,rebar,,1,64.000,6.1704,10.876
+read,rebar,,1,1.000,39.0511,0.027
+read_nt,rebar,,1,1.000,10.8470,0.097
+write,pinned,,1,64.000,3.7765,17.770
+read,pinned,,1,64.000,2.7333,24.552
+read_nt,pinned,,1,64.000,2.8409,23.622
+write,pageable,,1,64.000,3.8989,17.212
+read,pageable,,1,64.000,2.7735,24.196
+read_nt,pageable,,1,64.000,2.9788,22.529
+write,rebar,,2,64.000,6.2403,10.754
+read,rebar,,2,1.000,27.9643,0.037
+read_nt,rebar,,2,1.000,13.2192,0.079
+write,pinned,,2,64.000,3.3275,20.168
+read,pinned,,2,64.000,1.7465,38.425
+read_nt,pinned,,2,64.000,1.7550,38.239
+write,pageable,,2,64.000,3.2504,20.646
+read,pageable,,2,64.000,1.7568,38.199
+read_nt,pageable,,2,64.000,1.7665,37.990
+write,rebar,,4,64.000,6.1742,10.869
+read,rebar,,4,1.000,27.4238,0.038
+read_nt,rebar,,4,1.000,45.2826,0.023
+write,pinned,,4,64.000,2.3789,28.210
+read,pinned,,4,64.000,1.7360,38.657
+read_nt,pinned,,4,64.000,1.3900,48.280
+write,pageable,,4,64.000,2.3128,29.016
+read,pageable,,4,64.000,1.4701,45.649
+read_nt,pageable,,4,64.000,1.4342,46.792
+write,rebar,,8,64.000,6.1750,10.868
+read,rebar,,8,1.000,27.8622,0.038
+read_nt,rebar,,8,1.000,161.5015,0.006
+write,pinned,,8,64.000,2.3027,29.144
+read,pinned,,8,64.000,1.2518,53.610
+read_nt,pinned,,8,64.000,1.5549,43.160
+write,pageable,,8,64.000,2.0163,33.283
+read,pageable,,8,64.000,1.3392,50.111
+read_nt,pageable,,8,64.000,1.5331,43.773
+count,rebar,,1,1.000,21.6472,0.048
+count,pinned,,1,64.000,2.3335,28.759
+count,pageable,,1,64.000,2.6510,25.315
+copy,pinned,,1,64.000,2.6903,24.945
+mutate,rebar,span64k d0.05,1,1.625,0.1578,10.798
+mutate,pinned,span64k d0.05,1,1.625,0.1502,11.344
+mutate,rebar,span64k d0.05,2,1.625,0.1652,10.314
+mutate,pinned,span64k d0.05,2,1.625,0.0936,18.204
+mutate,rebar,span64k d0.05,4,1.625,0.1731,9.844
+mutate,pinned,span64k d0.05,4,1.625,0.0995,17.125
+mutate,rebar,span64k d0.05,8,1.625,0.1741,9.787
+mutate,pinned,span64k d0.05,8,1.625,0.0739,23.057
+upload,pinned,span64k d0.05,1,1.562,0.1463,11.199
+mutate,rebar,span64k d0.5,1,16.000,1.5587,10.764
+mutate,pinned,span64k d0.5,1,16.000,1.4659,11.445
+mutate,rebar,span64k d0.5,2,16.000,1.5771,10.638
+mutate,pinned,span64k d0.5,2,16.000,0.7396,22.684
+mutate,rebar,span64k d0.5,4,16.000,1.5870,10.572
+mutate,pinned,span64k d0.5,4,16.000,0.4938,33.976
+mutate,rebar,span64k d0.5,8,16.000,1.6110,10.414
+mutate,pinned,span64k d0.5,8,16.000,0.3639,46.104
+upload,pinned,span64k d0.5,1,12.312,0.8779,14.706
+mutate,rebar,span256 d0.2,1,6.400,0.7951,8.440
+mutate,pinned,span256 d0.2,1,6.400,0.8029,8.358
+mutate,rebar,span256 d0.2,2,6.400,0.6422,10.450
+mutate,pinned,span256 d0.2,2,6.400,0.5120,13.107
+mutate,rebar,span256 d0.2,4,6.400,0.7059,9.507
+mutate,pinned,span256 d0.2,4,6.400,0.3959,16.951
+mutate,rebar,span256 d0.2,8,6.400,0.6798,9.872
+mutate,pinned,span256 d0.2,8,6.400,0.3664,18.315
+upload,pinned,span256 d0.2,1,5.796,37.1494,0.164
