@@ -21,7 +21,8 @@ ROOT = meta.ROOT
 BIN = ROOT / "build" / "hmab"
 METALLIB = ROOT / "build" / "hmab.metallib"
 RESULTS = ROOT / "results"
-SOURCES = [ROOT / "src" / "main.mm", ROOT / "shaders" / "hmab.metal", meta.REPO / "common" / "hmab_spec.h"]
+SOURCES = [ROOT / "src" / "main.mm", ROOT / "shaders" / "hmab.metal", meta.REPO / "common" / "hmab_spec.h",
+           meta.REPO / "common" / "hmab_pool.h", meta.REPO / "common" / "hmab_ranges.h"]
 
 # Every way of running one workload on this machine; all must agree bit for bit.
 VARIANTS = {

@@ -25,6 +25,7 @@
 #endif
 
 #include "hmab_pool.h"  // hmab_align_slots: thread ranges on tracking page boundaries
+#include "hmab_ranges.h"
 #include "hmab_spec.h"
 #include "cpu_phase.h"  // Particle and the CPU half of the contract (separate host compiler)
 static_assert(sizeof(Particle) == HMAB_PARTICLE_BYTES, "particle layout must match the spec");
@@ -515,6 +516,7 @@ struct Run {
     std::vector<uint32_t> slots;
     std::vector<Range> ranges;
     std::vector<uint8_t> page_bits;
+    HmabSlotRuns slot_runs;
     Particle* host_dev = nullptr;                                 // --upload gather: device address of host
     GatherItem *items_host = nullptr, *items_dev = nullptr;       // ... item list (pinned) and its copy
     size_t max_items = 0;
@@ -524,7 +526,7 @@ struct Run {
     std::vector<void*> watched;  // GetWriteWatch output, one entry per OS page
 #endif
 
-    Run(const Config& cfg, const Shape& shape, Gpu& gpu) : c(cfg), sh(shape), g(gpu) {}
+    Run(const Config& cfg, const Shape& shape, Gpu& gpu) : c(cfg), sh(shape), g(gpu), slot_runs(shape.slots) {}
     ~Run() {
         if (tracking) remove_tracker(tracker);
         if (counters) cudaFree(counters);
@@ -613,14 +615,8 @@ struct Run {
         ranges.clear();
         if (c.upload == Upload::Full) ranges.push_back({0, sh.bytes});
         else if (c.upload == Upload::Spans || c.upload == Upload::Gather) {
-            std::sort(slots.begin(), slots.end());
-            slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
-            for (size_t i = 0; i < slots.size();) {
-                size_t j = i + 1;
-                while (j < slots.size() && slots[j] == slots[j-1] + 1) ++j;
-                ranges.push_back({(size_t)slots[i] * c.span, (j - i) * c.span});
-                i = j;
-            }
+            for (const HmabSlotRun& run : slot_runs.build(slots.data(), slots.size()))
+                ranges.push_back({(size_t)run.first * c.span, (size_t)run.count * c.span});
         } else {
 #ifdef _WIN32
             if (c.track == Track::Writewatch) {

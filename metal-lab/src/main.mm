@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include "hmab_pool.h"
+#include "hmab_ranges.h"
 #include "hmab_spec.h"
 
 struct Particle {
@@ -424,6 +425,7 @@ struct Run {
     std::vector<uint32_t> slots;
     std::vector<Range> ranges;
     std::vector<uint8_t> page_bits;
+    HmabSlotRuns slot_runs;
     HmabPool pool;
 
     // uma: one shared buffer
@@ -440,7 +442,7 @@ struct Run {
     id<MTLBuffer> counters = nil;
     id<MTLBuffer> read_out = nil;  // XOR of the --gpu-reads passes (keeps them from being optimized away)
 
-    Run(const Config& c_, const Shape& sh_, Gpu& g_) : c(c_), sh(sh_), g(g_), pool((unsigned)c_.threads) {}
+    Run(const Config& c_, const Shape& sh_, Gpu& g_) : c(c_), sh(sh_), g(g_), slot_runs(sh_.slots), pool((unsigned)c_.threads) {}
 
     void setup() {
         read_out = [g.device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
@@ -520,17 +522,10 @@ struct Run {
                 ranges.push_back({0, sh.bytes});
                 break;
             case Upload::Spans:
-            case Upload::Gather: {
-                std::sort(slots.begin(), slots.end());
-                slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
-                for (size_t i = 0; i < slots.size();) {
-                    size_t j = i + 1;
-                    while (j < slots.size() && slots[j] == slots[j - 1] + 1) ++j;
-                    ranges.push_back({(size_t)slots[i] * c.span, (j - i) * c.span});
-                    i = j;
-                }
+            case Upload::Gather:
+                for (const HmabSlotRun& run : slot_runs.build(slots.data(), slots.size()))
+                    ranges.push_back({(size_t)run.first * c.span, (size_t)run.count * c.span});
                 break;
-            }
             case Upload::Pages:
                 if (c.track == Track::Soft) {
                     for (uint32_t slot : slots) {

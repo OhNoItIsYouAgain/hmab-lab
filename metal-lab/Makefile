@@ -29,7 +29,7 @@ all: $(BIN) $(METALLIB)
 run: all
 	$(BIN) $(ARGS)
 
-$(BIN): src/main.mm $(COMMON)/hmab_spec.h | $(BUILD)
+$(BIN): src/main.mm $(COMMON)/hmab_spec.h $(COMMON)/hmab_pool.h $(COMMON)/hmab_ranges.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) src/main.mm -o $@ $(LDFLAGS)
 
 $(METALLIB): shaders/hmab.metal $(COMMON)/hmab_spec.h | $(BUILD)
