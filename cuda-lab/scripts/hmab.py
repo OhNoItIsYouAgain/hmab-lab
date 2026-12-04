@@ -35,6 +35,10 @@ VARIANTS = {
 }
 # Windows only; kept out of VARIANTS so that the shared preset grids stay equal across labs.
 WRITEWATCH = ["--variant", "dual", "--upload", "pages", "--download", "full", "--track", "writewatch"]
+# The spans ranges copied by one gather kernel (step 3d-gather). Kept out of VARIANTS so the
+# grids that run every variant stay as they were; make check includes it, preset "gather" runs it.
+GATHER = ["--variant", "dual", "--upload", "gather", "--download", "readback"]
+CHECKED = {**VARIANTS, "C dual gather": GATHER}
 
 CHECK_CASES = [
     ["--dirty", "0.2", "--span", "256", "--readback", "1.0"],
@@ -65,7 +69,7 @@ def check():
     seen = {}
     failed = False
     for case in CHECK_CASES:
-        sums = {name: run(base + case + v)["checksum"] for name, v in VARIANTS.items()}
+        sums = {name: run(base + case + v)["checksum"] for name, v in CHECKED.items()}
         ok = len(set(sums.values())) == 1
         failed |= not ok
         print(f"{'OK  ' if ok else 'FAIL'} {' '.join(case)}")
@@ -78,20 +82,20 @@ def check():
         failed = True
     # How the CPU waits for the GPU must not change the state.
     case = CHECK_CASES[0]
-    spin = {name: run(base + case + v + ["--wait", "spin"])["checksum"] for name, v in VARIANTS.items()}
+    spin = {name: run(base + case + v + ["--wait", "spin"])["checksum"] for name, v in CHECKED.items()}
     ok = set(spin.values()) == {seen[" ".join(case)]}
     failed |= not ok
     print(f"{'OK  ' if ok else 'FAIL'} --wait spin, {' '.join(case)}: {sorted(set(spin.values()))}", flush=True)
     # The number of CPU writer threads must not change the state or the write-fault count.
     for threads in ("2", "4"):
-        rows = {name: run(base + case + v + ["--threads", threads]) for name, v in VARIANTS.items()}
+        rows = {name: run(base + case + v + ["--threads", threads]) for name, v in CHECKED.items()}
         faults1 = run(base + case + VARIANTS["C dual mprotect"])["faults"]
         ok = {r["checksum"] for r in rows.values()} == {seen[" ".join(case)]} and rows["C dual mprotect"]["faults"] == faults1
         failed |= not ok
         print(f"{'OK  ' if ok else 'FAIL'} --threads {threads}, {' '.join(case)}: "
               f"{sorted({r['checksum'] for r in rows.values()})}, mprotect faults {rows['C dual mprotect']['faults']} (1 thread: {faults1})", flush=True)
     # Extra read-only GPU passes must not change the state.
-    reads = {name: run(base + case + v + ["--gpu-reads", "3"])["checksum"] for name, v in VARIANTS.items()}
+    reads = {name: run(base + case + v + ["--gpu-reads", "3"])["checksum"] for name, v in CHECKED.items()}
     ok = set(reads.values()) == {seen[" ".join(case)]}
     failed |= not ok
     print(f"{'OK  ' if ok else 'FAIL'} --gpu-reads 3, {' '.join(case)}: {sorted(set(reads.values()))}", flush=True)
@@ -113,7 +117,7 @@ def check():
     ]
     for case in extra:
         sums = {}
-        for name, variant in VARIANTS.items():
+        for name, variant in CHECKED.items():
             row = run(["--rounds", "2", "--frames", "2", "--warmup", "1", "--verify"] + case + variant)
             sums[name] = row['checksum']
             expected = expected_counters(row, warmup=1, case=case)
@@ -174,9 +178,11 @@ def expected_counters(row, warmup, case):
             pages = sorted({p for slot in chosen for p in range(slot * span // page, ((slot + 1) * span - 1) // page + 1)})
             if row['upload'] == 'full':
                 up, commands = size, 1
-            elif row['upload'] == 'spans':
+            elif row['upload'] in ('spans', 'gather'):
                 up = len(chosen) * span
                 commands = sum(i == 0 or slot != chosen[i-1] + 1 for i, slot in enumerate(chosen))
+                if row['upload'] == 'gather':  # one item-list copy and one kernel launch
+                    commands = 2 if commands else 0
             else:
                 up = sum(min(page, size - p * page) for p in pages)
                 commands = sum(i == 0 or p != pages[i-1] + 1 for i, p in enumerate(pages))
@@ -240,6 +246,15 @@ PRESETS = {
                  for span, d, t in TRACKING_GRID
                  for n, v in [("C pages soft", VARIANTS["C dual pages"]), ("C pages mprotect", VARIANTS["C dual mprotect"])]
                  + ([("C pages writewatch", WRITEWATCH)] if os.name == "nt" else [])],
+    # cuda-lab: the gather upload against one cudaMemcpyAsync per range, on the blockfill and
+    # crossover grids (findings_0412_1130).
+    "gather": [(n, BLOCKFILL_COMMON + ["--span", span, "--dirty", d] + v)
+               for span in ["256", "4096"] for d in BLOCKFILL_DIRTY
+               for n, v in [("C spans dl-full", ["--variant", "dual", "--upload", "spans", "--download", "full"]),
+                            ("C gather dl-full", ["--variant", "dual", "--upload", "gather", "--download", "full"])]]
+              + [(n, ["--state-mb", "32", "--rounds", "8", "--span", "65536", "--dirty", d, "--readback", rb] + v)
+                 for rb in ["0.0", "0.25", "0.5", "1.0"] for d in ["0.05", "0.2", "0.5"]
+                 for n, v in [("C dual spans", VARIANTS["C dual spans"]), ("C dual gather", GATHER)]],
     "gpureads": [(name, GPUREADS_COMMON + ["--state-mb", mb, "--gpu-reads", n] + VARIANTS[name])
                  for mb, n in GPUREADS_GRID for name in ["C dual spans", "D zerocopy", "E gpu"]],
 }

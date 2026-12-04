@@ -59,5 +59,5 @@ Unexplained [UNVERIFIED]: in the `dispatches` preset the CPU time of variant A g
 ## Limitations
 
 - CPU logic is single-threaded (like the bottleneck in the report); multi-threaded command encoding is not measured yet.
-- `--upload spans` encodes one blit per range. A recompiler could use a single scatter kernel instead - a separate variant to add.
+- `--upload spans` encodes one blit per range; `--upload gather` copies the same ranges with one compute kernel per round (`docs/work/findings_0412_1205.md` for the PC side).
 - Results depend on power state and temperature; measure on AC power with no other load.

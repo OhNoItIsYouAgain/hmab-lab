@@ -32,6 +32,10 @@ VARIANTS = {
     "B dual mprotect": ["--variant", "dual", "--upload", "pages", "--download", "full", "--track", "mprotect"],
     "E gpu": ["--variant", "gpu"],
 }
+# The spans ranges copied by one gather kernel. Kept out of VARIANTS so the grids that run every
+# variant (ab, recomp) stay equal across labs; make check includes it, preset "gather" runs it.
+GATHER = ["--variant", "dual", "--upload", "gather", "--download", "readback"]
+CHECKED = {**VARIANTS, "B dual gather": GATHER}
 
 CHECK_CASES = [
     ["--dirty", "0.2", "--span", "256", "--readback", "1.0"],
@@ -53,7 +57,7 @@ def check():
     seen = {}
     failed = False
     for case in CHECK_CASES:
-        sums = {name: run(base + case + v)["checksum"] for name, v in VARIANTS.items()}
+        sums = {name: run(base + case + v)["checksum"] for name, v in CHECKED.items()}
         ok = len(set(sums.values())) == 1
         failed |= not ok
         print(f"{'OK  ' if ok else 'FAIL'} {' '.join(case)}")
@@ -66,20 +70,20 @@ def check():
         failed = True
     # How the CPU waits for the GPU must not change the state.
     case = CHECK_CASES[0]
-    spin = {name: run(base + case + v + ["--wait", "spin"])["checksum"] for name, v in VARIANTS.items()}
+    spin = {name: run(base + case + v + ["--wait", "spin"])["checksum"] for name, v in CHECKED.items()}
     ok = set(spin.values()) == {seen[" ".join(case)]}
     failed |= not ok
     print(f"{'OK  ' if ok else 'FAIL'} --wait spin, {' '.join(case)}: {sorted(set(spin.values()))}")
     # The number of CPU writer threads must not change the state or the write-fault count.
     for threads in ("2", "4"):
-        rows = {name: run(base + case + v + ["--threads", threads]) for name, v in VARIANTS.items()}
+        rows = {name: run(base + case + v + ["--threads", threads]) for name, v in CHECKED.items()}
         faults1 = run(base + case + VARIANTS["B dual mprotect"])["faults"]
         ok = {r["checksum"] for r in rows.values()} == {seen[" ".join(case)]} and rows["B dual mprotect"]["faults"] == faults1
         failed |= not ok
         print(f"{'OK  ' if ok else 'FAIL'} --threads {threads}, {' '.join(case)}: "
               f"{sorted({r['checksum'] for r in rows.values()})}, mprotect faults {rows['B dual mprotect']['faults']} (1 thread: {faults1})")
     # Extra read-only GPU passes must not change the state.
-    reads = {name: run(base + case + v + ["--gpu-reads", "3"])["checksum"] for name, v in VARIANTS.items()}
+    reads = {name: run(base + case + v + ["--gpu-reads", "3"])["checksum"] for name, v in CHECKED.items()}
     ok = set(reads.values()) == {seen[" ".join(case)]}
     failed |= not ok
     print(f"{'OK  ' if ok else 'FAIL'} --gpu-reads 3, {' '.join(case)}: {sorted(set(reads.values()))}", flush=True)
@@ -139,6 +143,15 @@ PRESETS = {
     "tracking": [(n, TRACKING_COMMON + ["--span", span, "--dirty", d, "--threads", t] + v)
                  for span, d, t in TRACKING_GRID
                  for n, v in [("B pages soft", VARIANTS["B dual pages"]), ("B pages mprotect", VARIANTS["B dual mprotect"])]],
+    # The gather upload against one blit per range, on the blockfill and crossover grids; the same
+    # grid as cuda-lab's preset "gather" (findings_0412_1205).
+    "gather": [(n, BLOCKFILL_COMMON + ["--span", span, "--dirty", d] + v)
+               for span in ["256", "4096"] for d in BLOCKFILL_DIRTY
+               for n, v in [("B spans dl-full", ["--variant", "dual", "--upload", "spans", "--download", "full"]),
+                            ("B gather dl-full", ["--variant", "dual", "--upload", "gather", "--download", "full"])]]
+              + [(n, ["--state-mb", "32", "--rounds", "8", "--span", "65536", "--dirty", d, "--readback", rb] + v)
+                 for rb in ["0.0", "0.25", "0.5", "1.0"] for d in ["0.05", "0.2", "0.5"]
+                 for n, v in [("B dual spans", VARIANTS["B dual spans"]), ("B dual gather", GATHER)]],
     "gpureads": [(name, GPUREADS_COMMON + ["--state-mb", mb, "--gpu-reads", n] + VARIANTS[name])
                  for mb, n in GPUREADS_GRID for name in ["A uma", "B dual spans", "E gpu"]],
 }

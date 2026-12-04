@@ -62,3 +62,22 @@ kernel void read_pass(device const uint4* words [[buffer(0)]],
     uint v = simd_xor(w.x ^ w.y ^ w.z ^ w.w);
     if (simd_is_first() && v) atomic_fetch_xor_explicit(out, v, memory_order_relaxed);
 }
+
+// --upload gather: one launch copies every dirty range of the round from the shared host
+// buffer to the private copy. 32 threads (one SIMD group on Apple GPUs) per item of at
+// most 4 KiB, 16-byte words; offsets and lengths are multiples of 32 bytes.
+struct GatherItem {
+    uint offset;
+    uint length;
+};
+
+kernel void gather_upload(device const GatherItem* items [[buffer(0)]],
+                          constant uint& n [[buffer(1)]],
+                          device const uint4* src [[buffer(2)]],
+                          device uint4* dst [[buffer(3)]],
+                          uint tid [[thread_position_in_grid]]) {
+    uint w = tid / 32, lane = tid % 32;
+    if (w >= n) return;
+    GatherItem it = items[w];
+    for (uint i = it.offset / 16 + lane, e = (it.offset + it.length) / 16; i < e; i += 32) dst[i] = src[i];
+}

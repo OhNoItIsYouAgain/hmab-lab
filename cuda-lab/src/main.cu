@@ -30,13 +30,13 @@
 static_assert(sizeof(Particle) == HMAB_PARTICLE_BYTES, "particle layout must match the spec");
 
 enum class Variant { Dual, ZeroCopy, Gpu };
-enum class Upload { Full, Spans, Pages };
+enum class Upload { Full, Spans, Pages, Gather };
 enum class Download { Full, Readback };
 enum class Track { Soft, Mprotect, Writewatch };
 enum class Wait { Block, Spin };
 
 static const char* kVariantNames[] = {"dual", "zerocopy", "gpu"};
-static const char* kUploadNames[] = {"full", "spans", "pages"};
+static const char* kUploadNames[] = {"full", "spans", "pages", "gather"};
 static const char* kDownloadNames[] = {"full", "readback"};
 static const char* kTrackNames[] = {"soft", "mprotect", "writewatch"};
 static const char* kWaitNames[] = {"block", "spin"};
@@ -86,6 +86,11 @@ struct Range {
     size_t offset;
     size_t length;
 };
+
+// --upload gather: the spans ranges split into items of at most kGatherChunk bytes; offsets
+// and lengths are multiples of 32 bytes (a particle). One warp copies one item.
+struct GatherItem { uint32_t offset, length; };
+static constexpr size_t kGatherChunk = 4096;
 
 using Clock = std::chrono::steady_clock;
 static double ms_since(Clock::time_point t) {
@@ -148,7 +153,8 @@ static void usage() {
         "  --wait block|spin        CPU wait for the GPU: blocking stream sync, or poll\n"
         "                           cudaStreamQuery like a game render thread (default block)\n"
         "dual only:\n"
-        "  --upload full|spans|pages   host->GPU copy policy (default full)\n"
+        "  --upload full|spans|pages|gather  host->GPU copy policy; gather: the spans ranges copied by\n"
+        "                              one kernel that reads them from pinned RAM (default full)\n"
         "  --download full|readback    GPU->host copy policy (default full)\n"
         "  --track soft|mprotect|writewatch  dirty page detection: from the slot list, write faults\n"
         "                              (Windows: VirtualProtect), or GetWriteWatch (Windows only) (default soft)\n"
@@ -210,7 +216,7 @@ static Config parse_args(int argc, char** argv) {
     if (c.variant == Variant::Dual) {
         // A full or page-granular upload copies bytes the CPU did not write; they
         // are current on the host only if the whole state came back from the GPU.
-        if (c.upload != Upload::Spans && c.download != Download::Full)
+        if (c.upload != Upload::Spans && c.upload != Upload::Gather && c.download != Download::Full)
             die("--upload %s needs --download full (otherwise stale host bytes overwrite GPU results)", kUploadNames[(int)c.upload]);
         if (c.track != Track::Soft && c.upload != Upload::Pages) die("--track %s needs --upload pages", kTrackNames[(int)c.track]);
 #ifndef _WIN32
@@ -453,6 +459,16 @@ __global__ void read_pass(const uint4* words, uint32_t* out, uint32_t n) {
     if ((threadIdx.x & 31) == 0 && v) atomicXor(out, v);
 }
 
+// --upload gather: one launch copies every range of the round; a warp per item reads pinned
+// RAM through its device address (16-byte loads over PCIe) and writes VRAM.
+__global__ void gather_upload(const GatherItem* __restrict__ items, uint32_t n, const uint4* __restrict__ src,
+                              uint4* __restrict__ dst) {
+    uint32_t w = (blockIdx.x * blockDim.x + threadIdx.x) / 32, lane = threadIdx.x % 32;
+    if (w >= n) return;
+    GatherItem it = items[w];
+    for (uint32_t i = it.offset / 16 + lane, e = (it.offset + it.length) / 16; i < e; i += 32) dst[i] = src[i];
+}
+
 struct Gpu {
     cudaDeviceProp prop{};
     cudaStream_t stream = nullptr;
@@ -499,6 +515,10 @@ struct Run {
     std::vector<uint32_t> slots;
     std::vector<Range> ranges;
     std::vector<uint8_t> page_bits;
+    Particle* host_dev = nullptr;                                 // --upload gather: device address of host
+    GatherItem *items_host = nullptr, *items_dev = nullptr;       // ... item list (pinned) and its copy
+    size_t max_items = 0;
+    uint32_t n_items = 0;
     FaultTracker tracker;
 #ifdef _WIN32
     std::vector<void*> watched;  // GetWriteWatch output, one entry per OS page
@@ -509,6 +529,8 @@ struct Run {
         if (tracking) remove_tracker(tracker);
         if (counters) cudaFree(counters);
         if (read_out) cudaFree(read_out);
+        if (items_dev) cudaFree(items_dev);
+        if (items_host) cudaFreeHost(items_host);
         if (device && c.variant != Variant::ZeroCopy) cudaFree(device);
         if (registered) {
             cudaHostUnregister(host);
@@ -536,10 +558,18 @@ struct Run {
             CUDA(cudaHostRegister(host, host_len, cudaHostRegisterDefault));
             registered = true;
         } else {
-            unsigned flags = c.variant == Variant::ZeroCopy ? cudaHostAllocMapped : cudaHostAllocDefault;
+            bool mapped = c.variant == Variant::ZeroCopy || (c.variant == Variant::Dual && c.upload == Upload::Gather);
+            unsigned flags = mapped ? cudaHostAllocMapped : cudaHostAllocDefault;
             CUDA(cudaHostAlloc((void**)&host, sh.bytes, flags));
         }
         cpu_init(host, sh.particles);
+        if (c.variant == Variant::Dual && c.upload == Upload::Gather) {
+            CUDA(cudaHostGetDevicePointer((void**)&host_dev, host, 0));
+            // Every range is whole slots; each adds at most one item shorter than kGatherChunk.
+            max_items = (size_t)sh.slots + sh.bytes / kGatherChunk + 1;
+            CUDA(cudaHostAlloc((void**)&items_host, max_items * sizeof(GatherItem), cudaHostAllocDefault));
+            CUDA(cudaMalloc((void**)&items_dev, max_items * sizeof(GatherItem)));
+        }
         if (c.variant == Variant::ZeroCopy) {
             if (!g.prop.canMapHostMemory) die("device cannot map host memory");
             CUDA(cudaHostGetDevicePointer((void**)&device, host, 0));
@@ -582,7 +612,7 @@ struct Run {
     void upload_ranges(FrameStats& s) {
         ranges.clear();
         if (c.upload == Upload::Full) ranges.push_back({0, sh.bytes});
-        else if (c.upload == Upload::Spans) {
+        else if (c.upload == Upload::Spans || c.upload == Upload::Gather) {
             std::sort(slots.begin(), slots.end());
             slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
             for (size_t i = 0; i < slots.size();) {
@@ -612,6 +642,14 @@ struct Run {
             page_runs(page_bits, c.page, sh.bytes, ranges);
         }
         for (const auto& range : ranges) s.up_bytes += (double)range.length;
+        if (c.upload == Upload::Gather) {  // the item list; its 8 bytes per item are not in up_mb
+            n_items = 0;
+            for (const auto& range : ranges)
+                for (size_t o = 0; o < range.length; o += kGatherChunk) {
+                    if (n_items == max_items) die("gather: item list overflow");
+                    items_host[n_items++] = {(uint32_t)(range.offset + o), (uint32_t)std::min(kGatherChunk, range.length - o)};
+                }
+        }
     }
     void rearm_pages() {
         if (c.upload != Upload::Pages) return;
@@ -645,7 +683,13 @@ struct Run {
             if (dual) { t = Clock::now(); upload_ranges(s); s.track_ms += ms_since(t); }
             t = Clock::now();
             g.begin();
-            if (dual) for (const auto& range : ranges)
+            if (dual && c.upload == Upload::Gather) {
+                if (n_items) {  // 2 commands: the item list copy and the gather launch
+                    CUDA(cudaMemcpyAsync(items_dev, items_host, n_items * sizeof(GatherItem), cudaMemcpyHostToDevice, g.stream));
+                    gather_upload<<<(n_items + 7) / 8, 256, 0, g.stream>>>(items_dev, n_items, (const uint4*)host_dev, (uint4*)device);
+                    CUDA(cudaGetLastError());
+                }
+            } else if (dual) for (const auto& range : ranges)
                 CUDA(cudaMemcpyAsync((uint8_t*)device + range.offset, (uint8_t*)host + range.offset,
                     range.length, cudaMemcpyHostToDevice, g.stream));
             launch_reads();
@@ -654,7 +698,8 @@ struct Run {
                 size_t down = c.download == Download::Full ? sh.bytes : (size_t)sh.readback * HMAB_PARTICLE_BYTES;
                 if (down) CUDA(cudaMemcpyAsync(host, device, down, cudaMemcpyDeviceToHost, g.stream));
                 s.down_bytes += (double)down;
-                s.copy_cmds += (double)ranges.size() + (down ? 1 : 0);
+                double up_cmds = c.upload == Upload::Gather ? (n_items ? 2.0 : 0.0) : (double)ranges.size();
+                s.copy_cmds += up_cmds + (down ? 1 : 0);
             }
             g.finish(s, t);
             if (dual) { t = Clock::now(); rearm_pages(); s.track_ms += ms_since(t); }
