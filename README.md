@@ -4,7 +4,9 @@
 
 **The same 32 MB workload took 16.7 ms per frame on an Apple M1 using shared memory. On a PC with an RTX 3090 it took 26.9 ms with a full copy in each direction per exchange, or 3.9 ms when the PC uploaded only the changed ranges.** In this test the CPU issued writes totalling 5% of the state per exchange, read nothing back and used a blocking wait. Both PC variants kept the entire state in VRAM.
 
-If the application cannot identify the changes, the GPU can also work directly in host memory over PCIe. In the `rounds` test, with scattered writes and full CPU readback, this brought the PC within 6% of the M1 at all six exchange counts under both wait modes. [Results by strategy](docs/summary.md#1-how-the-transfer-strategy-changes-frame-time)
+Across 43 matched comparisons from five presets, the PC with a full copy both ways was slower than the M1 in 37, tied in five and faster in one (1,000 GPU dispatches per exchange). Copying only the changed ranges put the PC ahead while the CPU wrote and read back less than about the whole state per exchange with a blocking wait, and less than about 55-70% of it with a spinning wait.
+
+If the application cannot identify the changes, the GPU can also work directly in host memory over PCIe. In the `rounds` test, with scattered writes and full CPU readback, this brought the PC within 6% of the M1 at all six exchange counts under both wait modes. In `crossover` it tied the M1 in eight of 12 workloads and lost four with a blocking wait, and lost all 12 with a spinning wait. [Results by strategy](docs/summary.md#1-how-the-transfer-strategy-changes-frame-time)
 
 ## 1. What does a full copy cost?
 

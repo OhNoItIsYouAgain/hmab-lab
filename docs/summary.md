@@ -11,7 +11,7 @@ How to read the numbers: we call a tie when the slower median is within 10% of t
 In each `crossover` exchange the CPU writes selected ranges of a 32 MB state and reads a configurable prefix. The GPU then updates the whole state. The chart compares M1 shared memory against two PC strategies that both keep a full buffer in VRAM.
 
 - **Copy everything both ways.** The M1 is faster in 11 of 12 cases and ties in the twelfth with a blocking wait (PC/M1 frame time 1.08-1.61x). It is faster in all 12 with a spinning wait (1.56-2.09x).
-- **Upload the changed ranges and download the requested prefix.** At 5% writes and zero readback with a blocking wait, the PC takes 3.94 ms per frame against 16.74 ms on the M1. At 50% writes and full readback it takes 41.04 ms against 32.56 ms. [All 12 workloads and both wait modes](figures/data.md)
+- **Upload the changed ranges and download the requested prefix.** At 5% writes and zero readback with a blocking wait, the PC takes 3.94 ms per frame against 16.74 ms on the M1. At 50% writes and full readback it takes 41.04 ms against 32.56 ms. Counting writes plus readback as a fraction of the state, the PC/M1 ratio passes 1.0 between 105% and 120% with a blocking wait and between 55% and 70% with a spinning wait. [All 12 workloads and both wait modes](figures/data.md)
 
 A third strategy lets the GPU update host memory over PCIe (zero-copy). Both zero-copy and full copying work without a list of CPU writes.
 
@@ -69,7 +69,7 @@ To copy only changed blocks, a program has to find them. The classic way - prote
 
 - **GPU-only baseline.** Variant E moves the CPU work to GPU kernels and synchronizes once per frame. Its timings describe a different execution schedule from the CPU-GPU exchange tests. [Variant definitions](hmab-protocol.md#variants)
 - **Transfer volume.** A full copy both ways moves 64 MB per exchange for a 32 MB state. At 25 GB/s that is roughly 2.6 ms per exchange, or 21 ms for eight exchanges. This is a bandwidth estimate. The tests used one PCIe configuration.
-- **CPU implementation.** On the PC, compiling the same CPU phase with clang instead of MSVC reduced its time by a factor of 4.3 in the diagnostic. System-to-system frame times include CPU execution as well as transfers, GPU work and synchronization. [Compiler comparison](work/findings_0312_2350.md)
+- **CPU implementation.** On the PC, compiling the same CPU phase with clang instead of MSVC reduced its time by a factor of 4.3 in the diagnostic. With clang on both sides neither CPU was faster across the board: the M1 was 1.2x faster on the hash-bound contiguous writes and 1.7x faster on the strided 64 MB read, and the PC performance core was 2.3x faster on scattered 256-byte writes. System-to-system frame times include CPU execution as well as transfers, GPU work and synchronization. [Compiler comparison](work/findings_0312_2350.md)
 
 ## Caveats
 
