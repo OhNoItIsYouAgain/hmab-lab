@@ -44,7 +44,7 @@ These are the documents to give an agent as context before it audits or refactor
 ## Points HMAB adds that the checklists do not state
 
 - **Copy granularity depends on how copies are issued.** With per-call copies (CUDA `cudaMemcpyAsync`, Metal blits) whole 64 KiB blocks beat exact ranges at almost any fill. With one gather kernel or a multi-region Vulkan copy, exact ranges win or tie up to large fills. What remains is building the range list ([summary section 4](summary.md#4-copy-coarsely), [findings_0412_1520.md](work/findings_0412_1520.md)).
-- **CPU writes straight into VRAM (Resizable BAR)** beat every copy path on the `blockfill` grid in 30 of 36 cases. They do not scale past one writer thread, CPU reads from that memory run below 0.1 GB/s, and on Windows 10 only Vulkan and D3D12 (through NVAPI) reach it ([summary](summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram)).
+- **CPU writes straight into VRAM (Resizable BAR)** beat every copy path on the `blockfill` grid in 30 of 36 cases. They do not scale past one writer thread, CPU reads from that memory run below 0.1 GB/s, and on Windows 10 only Vulkan and D3D12 (through NVAPI) reach it. CUDA does not: driver 621.47 exports the memory type to CUDA, but places the allocation in system RAM ([findings_0412_1600.md](work/findings_0412_1600.md)) ([summary](summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram)).
 - **Write tracking:** `GetWriteWatch` scales with writer threads and costs less than page-fault tracking in every case measured ([summary section 5](summary.md#5-finding-what-changed-is-the-expensive-part)).
 
 ## Profiling HMAB itself with NVIDIA's and Apple's tools
