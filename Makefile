@@ -8,6 +8,8 @@ FRAMES ?= 60
 WARMUP ?= 10
 # One named workload, each lab on its own memory path. See docs/hmab-protocol.md.
 USECASE ?= scattered
+# make compare: presets to compare vulkan-lab with cuda-lab on (empty: all with results in both)
+COMPARE ?=
 # cuda-lab on Windows: clang = hmab.exe (main), msvc = hmab-msvc.exe (reference CPU phase)
 CPU_BUILD ?= clang
 SECRET_PATTERNS := tools/secret-patterns.txt
@@ -18,7 +20,7 @@ else
 PY ?= python3
 endif
 
-.PHONY: all build run check sweep sweep-all diag profile help clean secrets secrets-all figures tally decide usecase
+.PHONY: all build run check sweep sweep-all diag profile help clean secrets secrets-all figures tally decide usecase compare
 
 all: build
 
@@ -56,3 +58,7 @@ tally:
 # Check the PC decision rule of docs/decision-map.md against every PC result, joined across presets.
 decide:
 	$(PY) tools/decide.py
+
+# vulkan-lab against cuda-lab on the same presets: same CPU phase, so rows differ only in the GPU API.
+compare:
+	$(PY) tools/compare_labs.py $(COMPARE) --wait $(WAIT)

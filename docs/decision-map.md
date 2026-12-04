@@ -22,6 +22,7 @@ Answer the questions in order.
 - If yes, keep it in VRAM and copy it there. Reading host memory over PCIe costs a full bus pass per read.
   - `gpureads`: from the second read on, zero-copy was 1.10-8.44x slower than the copy. At 4-64 MB it was already 1.19-1.27x slower with one read. It won only at 1 MB read once (1.08x).
   - `dispatches`: from 4,000 dispatches per exchange, a full copy beat zero-copy by 1.19-1.28x.
+  - The dispatch cost is CUDA's. Vulkan records a dispatch into one command buffer at ~0.5-0.6 us, against ~3.1 us per CUDA launch. At 16,000 dispatches per exchange Vulkan's full copy takes 0.27x CUDA's frame, and E 0.18x ([findings_0412_2240](work/findings_0412_2240.md)).
 - If no, zero-copy stays a candidate in step 2c only.
 
 **2. Does the CPU know which ranges it wrote?**
@@ -71,6 +72,22 @@ Answer the questions in order.
   - Not checked by `make decide`, which reads cuda-lab results.
 
 **5. How the CPU waits barely changes the PC's choice.** The copy paths move 1-7% between a blocking and a spinning wait. It matters on the M1 (below).
+
+## Across APIs on the PC (vulkan-lab against cuda-lab)
+
+Same machine and the same CPU code, so a row differs only in the GPU API. `make compare` prints the joins; all 11 shared presets were measured, and every shared workload ends in one checksum in both labs ([findings_0412_2240](work/findings_0412_2240.md)).
+
+- **Where the choice changes:**
+  - Zero-copy (2c) is CUDA's choice; on Vulkan a copy wins.
+  - Per-range copies are cheap in Vulkan (2a): one command with many regions.
+  - Thousands of dispatches cost far less in Vulkan (1).
+  - Vulkan adds F (4).
+- **Each API with its own best strategy** (F and gather left out), Vulkan's frame against CUDA's:
+  - 0.25x on `recomp` (8,000 dispatches);
+  - 0.41-0.83x on `latency`;
+  - 0.78-1.05x on `crossover`;
+  - 0.71-1.17x on `blockfill`;
+  - 1.06-1.17x on `rounds` and `ab`, where CUDA's zero-copy wins.
 
 ## On unified memory (M1)
 

@@ -65,6 +65,7 @@ Each of these was measured on both machines where it applies; the link has the n
 **More:**
 - [results in plain words](docs/summary.md);
 - [which strategy to pick, as one rule](docs/decision-map.md) (`make decide` checks it against every PC result);
+- the same workloads in Vulkan and CUDA on the PC ([decision map, "Across APIs"](docs/decision-map.md#across-apis-on-the-pc-vulkan-lab-against-cuda-lab); `make compare` joins them);
 - the numbers behind every chart ([figures/data.md](docs/figures/data.md));
 - the benchmark contract ([hmab-protocol.md](docs/hmab-protocol.md));
 - predictions made before the PC was measured ([findings.md](docs/findings.md));
