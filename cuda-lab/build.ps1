@@ -61,7 +61,8 @@ switch ($Action) {
     'check' { & python $driver check }
     'sweep' { & python $driver sweep $Preset --frames $Frames --warmup $Warmup --wait $Wait }
     'sweep-all' {
-        foreach ($p in @('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads')) {
+        # Same list as PRESETS in cuda-lab/Makefile; keep the two in sync.
+        foreach ($p in @('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads','gather','inflight','inflight-wide')) {
             & python $driver sweep $p --frames $Frames --warmup $Warmup --wait $Wait
             if ($LASTEXITCODE -ne 0) { throw "Sweep failed: $p" }
         }

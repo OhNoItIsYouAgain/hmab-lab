@@ -59,7 +59,7 @@ if(MSVC)
     add_custom_command(OUTPUT ${HMAB_CPU_OBJ}
         COMMAND ${HMAB_CLANG_CL} /nologo /c /std:c++17 ${HMAB_FLAGS_CLANG_CL} /MD /DNDEBUG ${HMAB_FLAGS_CLANG_CL_ISA}
                 -I${HMAB_COMMON} -I${CMAKE_CURRENT_SOURCE_DIR}/src ${HMAB_CPU_SRC} /Fo${HMAB_CPU_OBJ}
-        DEPENDS ${HMAB_CPU_SRC} ${CMAKE_CURRENT_SOURCE_DIR}/src/cpu_phase.h ${HMAB_COMMON}/hmab_spec.h ${HMAB_FLAGS_FILE}
+        DEPENDS ${HMAB_CPU_SRC} ${CMAKE_CURRENT_SOURCE_DIR}/src/cpu_phase.h ${HMAB_COMMON}/hmab_spec.h ${HMAB_COMMON}/hmab_pool.h ${HMAB_FLAGS_FILE}
         COMMENT "clang-cl ${HMAB_FLAGS_CLANG_CL_ISA} cpu_phase.cpp" VERBATIM)
     set_source_files_properties(${HMAB_CPU_OBJ} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
     add_executable(hmab src/main.cu ${HMAB_CPU_OBJ})

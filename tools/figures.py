@@ -4,7 +4,9 @@
   python3 tools/figures.py      (or: make figures)
 
 Reads the newest CSV per (lab, preset, wait mode) from metal-lab/results and cuda-lab/results
-(never the -cpu-msvc reference runs or results/archive) and writes:
+(never the -cpu-msvc reference runs or results/archive). Repeated runs of that newest file's
+batch (same binary, frames, warmup and GPU/driver line in the JSON) are merged row by row: the
+median of every timing column, checksums required equal. Writes:
 
   docs/figures/crossover.svg   who wins, M1 vs RTX 3090, by how much of the state the CPU touches
   docs/figures/gpureads.svg    data rewritten every frame, read N times by the GPU: in place vs copy
@@ -16,8 +18,10 @@ Colours: blue = Apple M1, orange = PC with RTX 3090; solid / dashed tell two var
 machine apart. Every series is also labelled in text, so colour never carries identity alone.
 """
 import csv
+import json
 import math
 import re
+import statistics
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -34,6 +38,43 @@ STYLE = """
 text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:12px}
 .title{font-size:13px;font-weight:600}.small{font-size:11px}
 """
+
+
+# Timing and count columns merged by median across repeated runs; all other columns must match.
+NUMERIC = ("frame_ms_med", "frame_ms_p95", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms",
+           "up_mb", "down_mb", "copy_cmds", "faults")
+
+
+def batch_id(csv_path):
+    """Files measured by the same build under the same settings: binary hash, frames, warmup and,
+    on the PC, the GPU/driver line. Files without a JSON never join a batch."""
+    meta_path = csv_path.with_suffix(".json")
+    if not meta_path.exists():
+        return None
+    m = json.loads(meta_path.read_text())
+    return json.dumps([m.get("binary_sha256") or m.get("binaries_sha256"), m.get("frames"), m.get("warmup"), m.get("gpu")],
+                      sort_keys=True)
+
+
+def merge_runs(runs, names):
+    """Row-by-row median of repeated runs of one preset (same rows in the same order)."""
+    if len(runs) == 1:
+        return runs[0]
+    merged = []
+    for rows in zip(*runs):
+        first = rows[0]
+        for r in rows[1:]:
+            same = {k: v for k, v in r.items() if k not in NUMERIC}
+            if same != {k: v for k, v in first.items() if k not in NUMERIC}:
+                raise SystemExit(f"repeated runs differ outside the timing columns: {', '.join(names)}")
+        out = dict(first)
+        for k in NUMERIC:
+            if k in first:
+                out[k] = repr(statistics.median(float(r[k]) for r in rows))
+        merged.append(out)
+    if any(len(r) != len(runs[0]) for r in runs):
+        raise SystemExit(f"repeated runs have different row counts: {', '.join(names)}")
+    return merged
 
 
 def newest(lab, preset, wait="block"):
@@ -53,13 +94,41 @@ def newest(lab, preset, wait="block"):
         files.append(f)
     if not files:
         return None, []
-    f = max(files, key=lambda p: STAMP.search(p.name).group(1))
+    files.sort(key=lambda p: STAMP.search(p.name).group(1))
+    f = files[-1]
+    bid = batch_id(f)
+    batch = [g for g in files if bid is not None and batch_id(g) == bid] or [f]
     # POSIX form, so data.md does not depend on the OS that drew the figures.
-    return PurePosixPath(f.relative_to(ROOT).as_posix()), list(csv.DictReader(f.open()))
+    names = [PurePosixPath(g.relative_to(ROOT).as_posix()) for g in batch]
+    rows = merge_runs([list(csv.DictReader(g.open())) for g in batch], [str(n) for n in names])
+    label = str(names[0]) if len(names) == 1 else f"median of {len(names)} runs: " + ", ".join(f"{n}" for n in names)
+    return label, rows
 
 
 def num(r, k):
     return float(r[k])
+
+
+# Columns that define a workload; rows of the two labs are compared only when all shared ones match.
+WORKLOAD = ("state_mb", "rounds", "work", "dirty", "span", "readback", "page", "dispatches", "frames",
+            "gpu_reads", "threads", "inflight")
+
+
+def verify_join(m1, pc, what):
+    """Before drawing M1 against PC: every workload both labs ran must end in the same state."""
+    def by_workload(rows):
+        out = {}
+        for r in rows:
+            k = tuple(float(r[c]) for c in WORKLOAD if c in r and r[c] not in ("", None))
+            out.setdefault(k, set()).add(r["checksum"])
+        return out
+    a, b = by_workload(m1), by_workload(pc)
+    shared = [k for k in a if k in b]
+    if not shared:
+        raise SystemExit(f"{what}: no workload in common between the M1 and PC files")
+    bad = [k for k in shared if len(a[k] | b[k]) != 1]
+    if bad:
+        raise SystemExit(f"{what}: checksums differ between labs (or within one) for {len(bad)} workloads, e.g. {bad[0]}")
 
 
 # ---- SVG drawing -------------------------------------------------------------
@@ -167,6 +236,7 @@ def fig_crossover(md):
                         ("spin", "CPU spins while it waits (like a game's render thread)")]:
         fm, m1 = newest("metal-lab", "crossover", wait)
         fp, pc = newest("cuda-lab", "crossover", wait)
+        verify_join(m1, pc, f"crossover {wait}")
         sources += [str(fm), str(fp)]
         def by(rows, label):
             return {(num(r, "dirty"), num(r, "readback")): num(r, "frame_ms_med") for r in rows if r["label"] == label}
@@ -183,8 +253,8 @@ def fig_crossover(md):
     ys = Scale(0.18, 5.0, 70 + ph, 70, log=True)
     yt = [(0.25, "PC 4x faster"), (0.5, "PC 2x faster"), (1, "same speed"), (2, "M1 2x faster"), (4, "M1 4x faster")]
     xt = [(t, f"{int(t * 100)}%") for t in (0, 0.5, 1.0, 1.5)]
-    body = ['<circle class="inkf" cx="76" cy="26" r="4"/><text class="t1 small" x="86" y="30">PC mirrors the whole state, as an emulator must</text>',
-            '<circle class="ink" cx="406" cy="26" r="4" fill="none" stroke-width="1.5"/><text class="t1 small" x="416" y="30">PC copies only what changed, as a native game can</text>']
+    body = ['<circle class="inkf" cx="76" cy="26" r="4"/><text class="t1 small" x="86" y="30">PC copies the whole state both ways</text>',
+            '<circle class="ink" cx="406" cy="26" r="4" fill="none" stroke-width="1.5"/><text class="t1 small" x="416" y="30">PC copies only the changed ranges</text>']
     for i, (title, mirror, changed) in enumerate(panels):
         x0 = 100 + i * 520
         xs = Scale(0, 1.6, x0, x0 + pw)
@@ -201,14 +271,16 @@ def fig_crossover(md):
             body.append(f'<circle class="ink" cx="{xs(x):.1f}" cy="{ys(y):.1f}" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = {y:.2f}</title></circle>')
     return svg(W, H, "Who wins: Apple M1 vs RTX 3090",
                "PC frame time divided by M1 frame time against the share of the state the CPU touches per exchange. "
-               "When the PC mirrors the whole state, as an emulator must, the M1 is faster in every row; when it copies "
-               "only what changed, the PC is faster while the CPU touches little.",
+               "When the PC copies the whole state both ways, the M1 is faster or level in every row; when it copies "
+               "only the changed ranges, the PC is faster while the CPU touches little.",
                "\n".join(body)), sources
 
 
 def fig_gpureads(md):
     fm, m1 = newest("metal-lab", "gpureads")
     fp, pc = newest("cuda-lab", "gpureads")
+    if m1 and pc:
+        verify_join(m1, pc, "gpureads")
     sizes = sorted({num(r, "state_mb") for r in m1})
     W, H, pw, ph = 980, 390, 190, 240
     body = [legend(70, 30, [("M1, GPU reads the CPU's memory in place", "m1", False), ("M1, copy first", "m1", True)]
@@ -246,6 +318,8 @@ def fig_gpureads(md):
 def fig_blockfill(md):
     fm, m1 = newest("metal-lab", "blockfill")
     fp, pc = newest("cuda-lab", "blockfill")
+    if m1 and pc:
+        verify_join(m1, pc, "blockfill")
     def ratio(rows, spans_label, pages_label, span):
         s = {num(r, "dirty"): num(r, "frame_ms_med") for r in rows if r["label"] == spans_label and r["span"] == span}
         p = {num(r, "dirty"): num(r, "frame_ms_med") for r in rows if r["label"] == pages_label and r["span"] == span}
@@ -266,25 +340,30 @@ def fig_blockfill(md):
     yt = [(t, l) for t, l in [(0.1, "10x faster"), (0.25, "4x faster"), (0.5, "2x faster"), (1, "same"), (2, "2x slower")]]
     xt = [(t, f"{t * 100:g}%") for t in (0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 0.9)]
     body = [legend(120, 30, [("M1", "m1", False), ("PC", "pc", False), ("256 B writes", "ink", False), ("4 KiB writes", "ink", True)])]
-    body.append(panel(120, 70, pw, ph, "Copying the whole 64 KiB block vs only the bytes that changed", series, xs, ys,
-                      "how much of each 64 KiB block the CPU wrote", "whole-block copy vs exact ranges", xt, yt,
+    body.append(panel(120, 70, pw, ph, "Whole 64 KiB blocks vs one copy call per changed range", series, xs, ys,
+                      "CPU writes per exchange, share of the state (repeats included)", "whole-block copy vs exact ranges", xt, yt,
                       tie=(1, "break-even"),
                       notes=[(120 + pw - 4, 70 + ph - 8, "below the line: copy the whole block", "end"),
                              (120 + pw - 4, 86, "above: copy only the changed ranges", "end")], ylabel_dx=84))
     md.append(f"### Whole block vs exact ranges\n\nSources: `{fm}`" + (f", `{fp}`" if pc else "") +
-              ". Frame time of whole-block copies divided by exact-range copies (< 1: whole block wins).\n")
-    md.append(table(["write size", "block fill", "M1", "PC"],
+              ". Frame time of whole-block copies divided by exact-range copies with one copy call per range "
+              "(< 1: whole block wins). Writes land on random slots with repeats, so the share of bytes that change "
+              "is about 1 - e^-x of the nominal share x: 59% at 0.9.\n")
+    md.append(table(["write size", "writes, share of state", "M1", "PC"],
                     [("256 B" if s == "256" else "4 KiB", f"{k * 100:g}%", v.get("M1", "-"), v.get("PC", "-"))
                      for (s, k), v in sorted(md_rows.items(), key=lambda x: (int(x[0][0]), x[0][1]))]) + "\n")
     return svg(W, H, "Copy the whole block or only what changed",
-               "Ratio of whole-block to exact-range copy time against block fill. With small writes the whole block wins "
-               "at any fill; with 4 KiB writes the break-even is around 5-10% fill, on both machines.",
+               "Ratio of whole-block to exact-range copy time against the CPU's writes per exchange, with one copy call "
+               "per range. With small writes the whole block wins at any fill; with 4 KiB writes the break-even is "
+               "around 5-10%, on both machines. One gather kernel per exchange instead reverses this (docs/summary.md).",
                "\n".join(body)), [str(fm)] + ([str(fp)] if pc else [])
 
 
 def fig_tracking(md):
     fm, m1 = newest("metal-lab", "tracking")
     fp, pc = newest("cuda-lab", "tracking")
+    if m1 and pc:
+        verify_join(m1, pc, "tracking")
     def overhead(rows, tracked, soft, span, dirty):
         cpu = {}
         for r in rows:

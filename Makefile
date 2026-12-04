@@ -16,7 +16,7 @@ else
 PY ?= python3
 endif
 
-.PHONY: all build run check sweep sweep-all diag profile help clean secrets secrets-all figures
+.PHONY: all build run check sweep sweep-all diag profile help clean secrets secrets-all figures tally
 
 all: build
 
@@ -39,6 +39,10 @@ secrets-all:
 		echo "secrets: possible secret in tracked files (lines above)" >&2; exit 1; \
 	else echo "secrets: tracked files clean"; fi
 
-# Redraw docs/figures (SVG + data.md) from the newest results of both labs.
+# Redraw docs/figures (SVG + data.md) from the newest results of both labs (repeated runs merged by median).
 figures:
 	$(PY) tools/figures.py
+
+# Count the M1-against-PC comparisons behind the README headline, from the same files as figures.
+tally:
+	$(PY) tools/tally.py
