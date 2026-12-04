@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,7 @@ struct Config {
     int dispatches = 1;
     int threads = 1;
     int gpu_reads = 1;
+    int inflight = 0;
     int frames = 60;
     int warmup = 10;
     bool csv = false;
@@ -132,6 +134,9 @@ static void usage() {
         "                           slot range; the state does not depend on N (default 1)\n"
         "  --wait block|spin        CPU wait for the GPU: sleep in waitUntilCompleted, or poll the\n"
         "                           command buffer status like a game render thread (default block)\n"
+        "  --inflight N             rounds in flight, 0..16 (default 0: wait for every round). N >= 1:\n"
+        "                           CPU writes go through a staging ring, the CPU decides on the GPU\n"
+        "                           result of round g-N; dual needs --upload gather --download readback\n"
         "dual only:\n"
         "  --upload full|spans|pages|gather  host->GPU copy policy (default full); gather: the spans\n"
         "                              ranges copied by one compute kernel instead of one blit each\n"
@@ -174,6 +179,7 @@ static Config parse_args(int argc, char** argv) {
         else if (a == "--dispatches") c.dispatches = atoi(val());
         else if (a == "--threads") c.threads = atoi(val());
         else if (a == "--gpu-reads") c.gpu_reads = atoi(val());
+        else if (a == "--inflight") c.inflight = atoi(val());
         else if (a == "--frames") c.frames = atoi(val());
         else if (a == "--warmup") c.warmup = atoi(val());
         else if (a == "--csv") c.csv = true;
@@ -189,6 +195,13 @@ static Config parse_args(int argc, char** argv) {
     if (c.rounds < 1 || c.frames < 1 || c.warmup < 0 || c.work < 0 || c.dispatches < 1) die("rounds, frames, dispatches >= 1; warmup, work >= 0");
     if (c.threads < 1 || c.threads > 64) die("--threads must be in 1..64");
     if (c.gpu_reads < 1 || c.gpu_reads > 256) die("--gpu-reads must be in 1..256");
+    if (c.inflight < 0 || c.inflight > 16) die("--inflight must be in 0..16");
+    if (c.inflight > 0) {
+        // N + 1 staging copies of the state; the host copy of dual is never in sync in this mode.
+        if (c.state_mb > 64) die("--inflight needs --state-mb <= 64");
+        if (c.variant == Variant::Dual && (c.upload != Upload::Gather || c.download != Download::Readback))
+            die("--inflight with dual needs --upload gather --download readback");
+    }
     if (c.page < os_page || c.page % os_page) die("--page must be a multiple of the OS page (%zu)", os_page);
     if (c.variant == Variant::Dual) {
         // A full or page-granular upload copies bytes the CPU did not write; they
@@ -441,6 +454,11 @@ struct Run {
     // gpu: private state + per-round counters
     id<MTLBuffer> counters = nil;
     id<MTLBuffer> read_out = nil;  // XOR of the --gpu-reads passes (keeps them from being optimized away)
+    // --inflight N >= 1: rings of N + 1 (staging copies of the state, gather item lists, readback
+    // prefixes), slot g mod (N + 1) for global round g; committed command buffers, oldest first
+    std::vector<id<MTLBuffer>> staging_ring, items_ring, readback_ring;
+    std::deque<std::pair<uint64_t, id<MTLCommandBuffer>>> in_flight;
+    uint32_t count_init = 0;  // the decision for rounds g < N: count over the initial state
 
     Run(const Config& c_, const Shape& sh_, Gpu& g_) : c(c_), sh(sh_), g(g_), slot_runs(sh_.slots), pool((unsigned)c_.threads) {}
 
@@ -448,6 +466,7 @@ struct Run {
         read_out = [g.device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> staging = [g.device newBufferWithLength:sh.bytes options:MTLResourceStorageModeShared];
         cpu_init((Particle*)staging.contents, sh.particles);
+        count_init = cpu_count((const Particle*)staging.contents, sh.readback);
         switch (c.variant) {
             case Variant::Uma:
                 shared = staging;
@@ -478,8 +497,25 @@ struct Run {
             case Variant::Gpu:
                 priv = [g.device newBufferWithLength:sh.bytes options:MTLResourceStorageModePrivate];
                 blit_copy(g.queue, staging, priv, sh.bytes);
-                counters = [g.device newBufferWithLength:sizeof(uint32_t) * c.rounds options:MTLResourceStorageModeShared];
+                if (c.inflight == 0) {
+                    counters = [g.device newBufferWithLength:sizeof(uint32_t) * c.rounds options:MTLResourceStorageModeShared];
+                } else {
+                    // Ring: slot g mod (N + 1) holds the decision of round g; rounds g < N use the
+                    // initial state's count, later slots are written by the count after round g - N.
+                    counters = [g.device newBufferWithLength:sizeof(uint32_t) * (c.inflight + 1) options:MTLResourceStorageModeShared];
+                    uint32_t* ring = (uint32_t*)counters.contents;
+                    for (int k = 0; k <= c.inflight; ++k) ring[k] = count_init;
+                }
                 break;
+        }
+        if (c.inflight > 0 && c.variant != Variant::Gpu) {
+            size_t rb_bytes = std::max<size_t>((size_t)sh.readback * HMAB_PARTICLE_BYTES, 16);
+            max_items = (size_t)sh.slots + sh.bytes / kGatherChunk + 1;
+            for (int k = 0; k <= c.inflight; ++k) {
+                staging_ring.push_back([g.device newBufferWithLength:sh.bytes options:MTLResourceStorageModeShared]);
+                items_ring.push_back([g.device newBufferWithLength:max_items * sizeof(GatherItem) options:MTLResourceStorageModeShared]);
+                readback_ring.push_back([g.device newBufferWithLength:rb_bytes options:MTLResourceStorageModeShared]);
+            }
         }
     }
 
@@ -491,10 +527,86 @@ struct Run {
         if (c.variant == Variant::Gpu) return gpu_frame(f, s);
         for (int r = 0; r < c.rounds; ++r) {
             @autoreleasepool {
-                if (c.variant == Variant::Uma) uma_round(f, (uint32_t)r, s);
+                if (c.inflight > 0) inflight_round(f, (uint32_t)r, s);
+                else if (c.variant == Variant::Uma) uma_round(f, (uint32_t)r, s);
                 else dual_round(f, (uint32_t)r, s);
             }
         }
+    }
+
+    // Wait until every committed round <= k has completed (oldest first; each command buffer's
+    // GPU time is counted once, when it is retired).
+    void wait_until(uint64_t k, FrameStats& s) {
+        while (!in_flight.empty() && in_flight.front().first <= k) {
+            id<MTLCommandBuffer> cb = in_flight.front().second;
+            auto t = Clock::now();
+            if (c.wait == Wait::Spin) {
+                while (cb.status != MTLCommandBufferStatusCompleted && cb.status != MTLCommandBufferStatusError) {}
+            } else {
+                [cb waitUntilCompleted];
+            }
+            s.wait_ms += ms_since(t);
+            s.gpu_ms += gpu_ms(cb);
+            in_flight.pop_front();
+        }
+    }
+
+    void drain() {
+        FrameStats s;
+        wait_until(UINT64_MAX, s);
+    }
+
+    // --inflight N >= 1, variants A and B. Round g: the CPU writes into staging slot g mod (N+1)
+    // (free once round g-N-1 is done), decides on the readback of round g-N, and commits
+    // gather -> integrate -> readback copy without waiting for it.
+    void inflight_round(uint32_t f, uint32_t r, FrameStats& s) {
+        const uint64_t N = (uint64_t)c.inflight, gi = (uint64_t)f * c.rounds + r;
+        const size_t slot = (size_t)(gi % (N + 1));
+        id<MTLBuffer> state = c.variant == Variant::Uma ? shared : priv;
+        if (gi >= N + 1) wait_until(gi - N - 1, s);
+
+        auto t = Clock::now();
+        cpu_mutate((Particle*)staging_ring[slot].contents, sh, f, r, slots, pool);
+        s.cpu_ms += ms_since(t);
+
+        t = Clock::now();
+        items = items_ring[slot];
+        upload_ranges(s);
+        s.track_ms += ms_since(t);
+
+        if (gi >= N) wait_until(gi - N, s);
+        t = Clock::now();
+        uint32_t count = gi >= N ? cpu_count((const Particle*)readback_ring[(size_t)((gi - N) % (N + 1))].contents, sh.readback) : count_init;
+        s.cpu_ms += ms_since(t);
+
+        t = Clock::now();
+        id<MTLCommandBuffer> cb = [g.queue commandBuffer];
+        if (n_items) {
+            id<MTLComputeCommandEncoder> genc = [cb computeCommandEncoder];
+            [genc setComputePipelineState:g.gather];
+            [genc setBuffer:items offset:0 atIndex:0];
+            [genc setBytes:&n_items length:sizeof(n_items) atIndex:1];
+            [genc setBuffer:staging_ring[slot] offset:0 atIndex:2];
+            [genc setBuffer:state offset:0 atIndex:3];
+            dispatch(genc, g.gather, (NSUInteger)n_items * 32);
+            [genc endEncoding];
+        }
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        encode_reads(enc, g, state, read_out, sh, c);
+        [enc setBytes:&count length:sizeof(count) atIndex:1];
+        encode_integrate(enc, g, state, sh, c);
+        [enc endEncoding];
+        size_t down = (size_t)sh.readback * HMAB_PARTICLE_BYTES;
+        if (down) {
+            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+            [b copyFromBuffer:state sourceOffset:0 toBuffer:readback_ring[slot] destinationOffset:0 size:down];
+            [b endEncoding];
+        }
+        [cb commit];
+        in_flight.emplace_back(gi, cb);
+        s.encode_ms += ms_since(t);
+        s.copy_cmds += (n_items ? 1 : 0) + (down ? 1 : 0);
+        s.down_bytes += (double)down;
     }
 
     void uma_round(uint32_t f, uint32_t r, FrameStats& s) {
@@ -516,8 +628,10 @@ struct Run {
     }
 
     void upload_ranges(FrameStats& s) {
+        // With rounds in flight every variant stages its writes and gathers them (A included).
+        const Upload policy = c.inflight > 0 ? Upload::Gather : c.upload;
         ranges.clear();
-        switch (c.upload) {
+        switch (policy) {
             case Upload::Full:
                 ranges.push_back({0, sh.bytes});
                 break;
@@ -537,7 +651,7 @@ struct Run {
                 break;
         }
         for (const Range& rg : ranges) s.up_bytes += rg.length;
-        if (c.upload == Upload::Gather) {  // the item list; its 8 bytes per item are not in up_mb
+        if (policy == Upload::Gather) {  // the item list; its 8 bytes per item are not in up_mb
             GatherItem* out = (GatherItem*)items.contents;
             n_items = 0;
             for (const Range& rg : ranges)
@@ -617,6 +731,12 @@ struct Run {
         @autoreleasepool {
             auto t = Clock::now();
             id<MTLCommandBuffer> cb = [g.queue commandBuffer];
+            if (c.inflight > 0) {
+                encode_gpu_inflight(cb, f);
+                s.encode_ms += ms_since(t);
+                commit_and_wait(cb, s, c.wait);
+                return;
+            }
             id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
             [b fillBuffer:counters range:NSMakeRange(0, counters.length) value:0];
             [b endEncoding];
@@ -644,6 +764,41 @@ struct Run {
             }
             s.encode_ms += ms_since(t);
             commit_and_wait(cb, s, c.wait);
+        }
+    }
+
+    // E with --inflight N >= 1: round g integrates with ring[g mod (N+1)]; after it, the count over
+    // the new state's prefix goes to ring[(g+N) mod (N+1)], the decision of round g+N (that slot
+    // belonged to round g-1, already integrated). Same semantics as A and B in this mode.
+    void encode_gpu_inflight(id<MTLCommandBuffer> cb, uint32_t f) {
+        const uint64_t N = (uint64_t)c.inflight;
+        for (int r = 0; r < c.rounds; ++r) {
+            const uint64_t gi = (uint64_t)f * c.rounds + r;
+            const size_t use = (size_t)(gi % (N + 1)), next = (size_t)((gi + N) % (N + 1));
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            if (sh.spans) {
+                HmabSpawnParams prm{f, (uint32_t)r, sh.spans, sh.span_particles, sh.slots, 0, 0, 0};
+                [enc setComputePipelineState:g.spawn];
+                [enc setBuffer:priv offset:0 atIndex:0];
+                [enc setBytes:&prm length:sizeof(prm) atIndex:1];
+                dispatch(enc, g.spawn, (NSUInteger)sh.spans * sh.span_particles);
+            }
+            encode_reads(enc, g, priv, read_out, sh, c);
+            [enc setBuffer:counters offset:sizeof(uint32_t) * use atIndex:1];
+            encode_integrate(enc, g, priv, sh, c);
+            [enc endEncoding];
+            id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+            [b fillBuffer:counters range:NSMakeRange(sizeof(uint32_t) * next, sizeof(uint32_t)) value:0];
+            [b endEncoding];
+            if (sh.readback) {
+                enc = [cb computeCommandEncoder];
+                [enc setComputePipelineState:g.count];
+                [enc setBuffer:priv offset:0 atIndex:0];
+                [enc setBuffer:counters offset:sizeof(uint32_t) * next atIndex:1];
+                [enc setBytes:&sh.readback length:sizeof(uint32_t) atIndex:2];
+                dispatch(enc, g.count, sh.readback);
+                [enc endEncoding];
+            }
         }
     }
 
@@ -687,6 +842,7 @@ int main(int argc, char** argv) {
             s.frame_ms = ms_since(t);
             if (f >= c.warmup) frames.push_back(s);
         }
+        run.drain();
         uint64_t sum = run.checksum();
 
         std::vector<double> ft;
@@ -706,16 +862,16 @@ int main(int argc, char** argv) {
 
         if (c.csv) {
             if (c.csv_header)
-                printf("chip,variant,upload,download,track,wait,threads,gpu_reads,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
+                printf("chip,variant,upload,download,track,wait,threads,gpu_reads,inflight,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
                        "frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum\n");
-            printf("%s,%s,%s,%s,%s,%s,%d,%d,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
-                   chip_name().c_str(), kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads, (double)sh.bytes / kMB, c.rounds, c.work,
+            printf("%s,%s,%s,%s,%s,%s,%d,%d,%d,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
+                   chip_name().c_str(), kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads, c.inflight, (double)sh.bytes / kMB, c.rounds, c.work,
                    c.dirty, c.span, c.readback, c.page, c.dispatches, c.frames, med, p95, 1000.0 / med, m.cpu_ms / n,
                    m.track_ms / n, m.encode_ms / n, m.wait_ms / n, m.gpu_ms / n, m.up_bytes / n / kMB, m.down_bytes / n / kMB,
                    m.copy_cmds / n, m.faults / n, (unsigned long long)sum);
         } else {
-            printf("HMAB metal-lab  %s  %s  variant=%s upload=%s download=%s track=%s wait=%s threads=%d gpu_reads=%d\n", chip_name().c_str(),
-                   g.device.name.UTF8String, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads);
+            printf("HMAB metal-lab  %s  %s  variant=%s upload=%s download=%s track=%s wait=%s threads=%d gpu_reads=%d inflight=%d\n", chip_name().c_str(),
+                   g.device.name.UTF8String, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads, c.inflight);
             printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
                    (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);
             printf("frame    median %.3f ms  p95 %.3f ms  (%.1f fps, %d frames)\n", med, p95, 1000.0 / med, c.frames);

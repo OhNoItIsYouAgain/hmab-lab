@@ -9,7 +9,7 @@ WAIT ?= block
 STEP ?= all
 # Host compiler of the CPU phase (Windows): clang = hmab.exe (main), msvc = hmab-msvc.exe (reference)
 CPU_BUILD ?= clang
-PRESETS := ab rounds state recomp dispatches crossover latency blockfill tracking gpureads gather
+PRESETS := ab rounds state recomp dispatches crossover latency blockfill tracking gpureads gather inflight
 
 .PHONY: all run check sweep sweep-all diag help clean
 

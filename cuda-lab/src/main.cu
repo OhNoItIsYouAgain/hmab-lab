@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -60,6 +61,7 @@ struct Config {
     int dispatches = 1;
     int threads = 1;
     int gpu_reads = 1;
+    int inflight = 0;
     int frames = 60;
     int warmup = 10;
     bool csv = false;
@@ -153,6 +155,9 @@ static void usage() {
         "                           slot range; the state does not depend on N (default 1)\n"
         "  --wait block|spin        CPU wait for the GPU: blocking stream sync, or poll\n"
         "                           cudaStreamQuery like a game render thread (default block)\n"
+        "  --inflight N             rounds in flight, 0..16 (default 0: wait for every round). N >= 1:\n"
+        "                           CPU writes go through a staging ring, the CPU decides on the GPU\n"
+        "                           result of round g-N; dual needs --upload gather --download readback\n"
         "dual only:\n"
         "  --upload full|spans|pages|gather  host->GPU copy policy; gather: the spans ranges copied by\n"
         "                              one kernel that reads them from pinned RAM (default full)\n"
@@ -197,6 +202,7 @@ static Config parse_args(int argc, char** argv) {
         else if (a == "--dispatches") c.dispatches = integer(val());
         else if (a == "--threads") c.threads = integer(val());
         else if (a == "--gpu-reads") c.gpu_reads = integer(val());
+        else if (a == "--inflight") c.inflight = integer(val());
         else if (a == "--frames") c.frames = integer(val());
         else if (a == "--warmup") c.warmup = integer(val());
         else if (a == "--csv") c.csv = true;
@@ -214,6 +220,14 @@ static Config parse_args(int argc, char** argv) {
     if (c.threads < 1 || c.threads > 64) die("--threads must be in 1..64");
     if (c.gpu_reads < 1 || c.gpu_reads > 256) die("--gpu-reads must be in 1..256");
     if (c.page < os_page || c.page % os_page) die("--page must be a multiple of the OS page (%zu)", os_page);
+    if (c.inflight < 0 || c.inflight > 16) die("--inflight must be in 0..16");
+    if (c.inflight > 0) {
+        // N + 1 staging copies of the state; the host copy of dual is never in sync in this mode.
+        if (c.state_mb > 64) die("--inflight needs --state-mb <= 64");
+        if (c.variant == Variant::Dual && (c.upload != Upload::Gather || c.download != Download::Readback))
+            die("--inflight with dual needs --upload gather --download readback");
+        if (c.track != Track::Soft) die("--inflight does not take --track");
+    }
     if (c.variant == Variant::Dual) {
         // A full or page-granular upload copies bytes the CPU did not write; they
         // are current on the host only if the whole state came back from the GPU.
@@ -521,6 +535,15 @@ struct Run {
     GatherItem *items_host = nullptr, *items_dev = nullptr;       // ... item list (pinned) and its copy
     size_t max_items = 0;
     uint32_t n_items = 0;
+    // --inflight N >= 1: rings of N + 1, slot g mod (N + 1) for global round g. Staging copies
+    // of the state (mapped pinned; the gather kernel reads them through staging_dev), item lists
+    // (pinned, copied to items_dev in stream order), readback prefixes (pinned), and per-round
+    // start/stop events; rounds committed but not yet retired, oldest first.
+    std::vector<Particle*> staging_host, staging_dev, readback_host;
+    std::vector<GatherItem*> items_ring;
+    std::vector<cudaEvent_t> round_start, round_stop;
+    std::deque<std::pair<uint64_t, size_t>> in_flight;
+    uint32_t count_init = 0;  // the decision for rounds g < N: count over the initial state
     FaultTracker tracker;
 #ifdef _WIN32
     std::vector<void*> watched;  // GetWriteWatch output, one entry per OS page
@@ -529,10 +552,15 @@ struct Run {
     Run(const Config& cfg, const Shape& shape, Gpu& gpu) : c(cfg), sh(shape), g(gpu), slot_runs(shape.slots) {}
     ~Run() {
         if (tracking) remove_tracker(tracker);
+        for (Particle* p : staging_host) cudaFreeHost(p);
+        for (Particle* p : readback_host) cudaFreeHost(p);
+        for (GatherItem* p : items_ring) cudaFreeHost(p);
+        for (cudaEvent_t e : round_start) cudaEventDestroy(e);
+        for (cudaEvent_t e : round_stop) cudaEventDestroy(e);
         if (counters) cudaFree(counters);
         if (read_out) cudaFree(read_out);
         if (items_dev) cudaFree(items_dev);
-        if (items_host) cudaFreeHost(items_host);
+        if (items_host && c.inflight == 0) cudaFreeHost(items_host);
         if (device && c.variant != Variant::ZeroCopy) cudaFree(device);
         if (registered) {
             cudaHostUnregister(host);
@@ -565,11 +593,13 @@ struct Run {
             CUDA(cudaHostAlloc((void**)&host, sh.bytes, flags));
         }
         cpu_init(host, sh.particles);
+        count_init = cpu_count(host, sh.readback);
         if (c.variant == Variant::Dual && c.upload == Upload::Gather) {
             CUDA(cudaHostGetDevicePointer((void**)&host_dev, host, 0));
             // Every range is whole slots; each adds at most one item shorter than kGatherChunk.
             max_items = (size_t)sh.slots + sh.bytes / kGatherChunk + 1;
-            CUDA(cudaHostAlloc((void**)&items_host, max_items * sizeof(GatherItem), cudaHostAllocDefault));
+            // With rounds in flight items_host points into items_ring instead (freed there).
+            if (c.inflight == 0) CUDA(cudaHostAlloc((void**)&items_host, max_items * sizeof(GatherItem), cudaHostAllocDefault));
             CUDA(cudaMalloc((void**)&items_dev, max_items * sizeof(GatherItem)));
         }
         if (c.variant == Variant::ZeroCopy) {
@@ -581,8 +611,37 @@ struct Run {
             CUDA(cudaStreamSynchronize(g.stream));
         }
         if (c.variant == Variant::Gpu) {
-            CUDA(cudaMalloc((void**)&counters, (size_t)c.rounds * sizeof(uint32_t)));
+            if (c.inflight == 0) {
+                CUDA(cudaMalloc((void**)&counters, (size_t)c.rounds * sizeof(uint32_t)));
+            } else {
+                // Ring: slot g mod (N + 1) holds the decision of round g; rounds g < N use the
+                // initial state's count, later slots are written by the count after round g - N.
+                std::vector<uint32_t> ring((size_t)c.inflight + 1, count_init);
+                CUDA(cudaMalloc((void**)&counters, ring.size() * sizeof(uint32_t)));
+                CUDA(cudaMemcpy(counters, ring.data(), ring.size() * sizeof(uint32_t), cudaMemcpyHostToDevice));
+            }
             CUDA(cudaFreeHost(host)); host = nullptr;
+        }
+        if (c.inflight > 0 && c.variant != Variant::Gpu) {
+            size_t rb_bytes = std::max<size_t>((size_t)sh.readback * HMAB_PARTICLE_BYTES, 16);
+            if (!items_dev) {
+                max_items = (size_t)sh.slots + sh.bytes / kGatherChunk + 1;
+                CUDA(cudaMalloc((void**)&items_dev, max_items * sizeof(GatherItem)));
+            }
+            unsigned ev_flags = c.wait == Wait::Block ? cudaEventBlockingSync : cudaEventDefault;
+            for (int k = 0; k <= c.inflight; ++k) {
+                Particle *sh_host = nullptr, *sh_dev = nullptr, *rb = nullptr;
+                GatherItem* it = nullptr;
+                CUDA(cudaHostAlloc((void**)&sh_host, sh.bytes, cudaHostAllocMapped));
+                CUDA(cudaHostGetDevicePointer((void**)&sh_dev, sh_host, 0));
+                CUDA(cudaHostAlloc((void**)&rb, rb_bytes, cudaHostAllocDefault));
+                CUDA(cudaHostAlloc((void**)&it, max_items * sizeof(GatherItem), cudaHostAllocDefault));
+                staging_host.push_back(sh_host); staging_dev.push_back(sh_dev);
+                readback_host.push_back(rb); items_ring.push_back(it);
+                cudaEvent_t e0, e1;
+                CUDA(cudaEventCreate(&e0)); CUDA(cudaEventCreateWithFlags(&e1, ev_flags));
+                round_start.push_back(e0); round_stop.push_back(e1);
+            }
         }
 #ifdef _WIN32
         if (registered && c.track == Track::Writewatch) watched.resize(host_len / os_page_size());
@@ -612,9 +671,11 @@ struct Run {
         }
     }
     void upload_ranges(FrameStats& s) {
+        // With rounds in flight every variant stages its writes and gathers them (D included).
+        const Upload policy = c.inflight > 0 ? Upload::Gather : c.upload;
         ranges.clear();
-        if (c.upload == Upload::Full) ranges.push_back({0, sh.bytes});
-        else if (c.upload == Upload::Spans || c.upload == Upload::Gather) {
+        if (policy == Upload::Full) ranges.push_back({0, sh.bytes});
+        else if (policy == Upload::Spans || policy == Upload::Gather) {
             for (const HmabSlotRun& run : slot_runs.build(slots.data(), slots.size()))
                 ranges.push_back({(size_t)run.first * c.span, (size_t)run.count * c.span});
         } else {
@@ -638,7 +699,7 @@ struct Run {
             page_runs(page_bits, c.page, sh.bytes, ranges);
         }
         for (const auto& range : ranges) s.up_bytes += (double)range.length;
-        if (c.upload == Upload::Gather) {  // the item list; its 8 bytes per item are not in up_mb
+        if (policy == Upload::Gather) {  // the item list; its 8 bytes per item are not in up_mb
             n_items = 0;
             for (const auto& range : ranges)
                 for (size_t o = 0; o < range.length; o += kGatherChunk) {
@@ -657,8 +718,75 @@ struct Run {
         }
         std::fill(page_bits.begin(), page_bits.end(), uint8_t{0});
     }
+    // Wait until every committed round <= k has completed (oldest first; each round's GPU
+    // interval is counted once, when it is retired).
+    void wait_until(uint64_t k, FrameStats& s) {
+        while (!in_flight.empty() && in_flight.front().first <= k) {
+            size_t slot = in_flight.front().second;
+            auto t = Clock::now();
+            if (c.wait == Wait::Spin) {
+                cudaError_t e;
+                while ((e = cudaEventQuery(round_stop[slot])) == cudaErrorNotReady) {}
+                CUDA(e);
+            } else {
+                CUDA(cudaEventSynchronize(round_stop[slot]));
+            }
+            s.wait_ms += ms_since(t);
+            float elapsed;
+            CUDA(cudaEventElapsedTime(&elapsed, round_start[slot], round_stop[slot]));
+            s.gpu_ms += elapsed;
+            in_flight.pop_front();
+        }
+    }
+    void drain() {
+        FrameStats s;
+        wait_until(UINT64_MAX, s);
+    }
+    // --inflight N >= 1, variants C and D. Round g: the CPU writes into staging slot g mod (N+1)
+    // (free once round g-N-1 is done), decides on the readback of round g-N, and enqueues
+    // item list copy -> gather -> integrate -> readback copy without waiting for it.
+    void inflight_round(uint32_t f, uint32_t r, FrameStats& s) {
+        const uint64_t N = (uint64_t)c.inflight, gi = (uint64_t)f * c.rounds + r;
+        const size_t slot = (size_t)(gi % (N + 1));
+        if (gi >= N + 1) wait_until(gi - N - 1, s);
+
+        auto t = Clock::now();
+        cpu_mutate(staging_host[slot], sh, f, r, slots, c.threads);
+        s.cpu_ms += ms_since(t);
+
+        t = Clock::now();
+        items_host = items_ring[slot];
+        upload_ranges(s);
+        s.track_ms += ms_since(t);
+
+        if (gi >= N) wait_until(gi - N, s);
+        t = Clock::now();
+        uint32_t count = gi >= N ? cpu_count(readback_host[(size_t)((gi - N) % (N + 1))], sh.readback) : count_init;
+        s.cpu_ms += ms_since(t);
+
+        t = Clock::now();
+        CUDA(cudaEventRecord(round_start[slot], g.stream));
+        if (n_items) {  // 2 commands: the item list copy and the gather launch
+            CUDA(cudaMemcpyAsync(items_dev, items_host, n_items * sizeof(GatherItem), cudaMemcpyHostToDevice, g.stream));
+            gather_upload<<<(n_items + 7) / 8, 256, 0, g.stream>>>(items_dev, n_items, (const uint4*)staging_dev[slot], (uint4*)device);
+            CUDA(cudaGetLastError());
+        }
+        launch_reads();
+        launch_integrate(count);
+        size_t down = (size_t)sh.readback * HMAB_PARTICLE_BYTES;
+        if (down) CUDA(cudaMemcpyAsync(readback_host[slot], device, down, cudaMemcpyDefault, g.stream));
+        CUDA(cudaEventRecord(round_stop[slot], g.stream));
+        in_flight.emplace_back(gi, slot);
+        s.encode_ms += ms_since(t);
+        s.copy_cmds += (n_items ? 2.0 : 0.0) + (down ? 1 : 0);
+        s.down_bytes += (double)down;
+    }
     void frame(uint32_t f, FrameStats& s) {
         if (c.variant == Variant::Gpu) { gpu_frame(f, s); return; }
+        if (c.inflight > 0) {
+            for (int r = 0; r < c.rounds; ++r) inflight_round(f, (uint32_t)r, s);
+            return;
+        }
         for (int r = 0; r < c.rounds; ++r) {
             uint64_t faults0 = tracker.faults;
 #ifdef _WIN32
@@ -704,6 +832,31 @@ struct Run {
     void gpu_frame(uint32_t f, FrameStats& s) {
         auto t = Clock::now();
         g.begin();
+        if (c.inflight > 0) {
+            // Round g integrates with ring[g mod (N+1)]; after it, the count over the new state's
+            // prefix goes to ring[(g+N) mod (N+1)], the decision of round g+N (that slot belonged
+            // to round g-1, already integrated). Same semantics as C and D in this mode.
+            const uint64_t N = (uint64_t)c.inflight;
+            for (int r = 0; r < c.rounds; ++r) {
+                const uint64_t gi = (uint64_t)f * c.rounds + r;
+                uint32_t* use = counters + gi % (N + 1);
+                uint32_t* next = counters + (gi + N) % (N + 1);
+                if (sh.spans) {
+                    HmabSpawnParams prm{f, (uint32_t)r, sh.spans, sh.span_particles, sh.slots, 0, 0, 0};
+                    spawn<<<((uint64_t)sh.spans * sh.span_particles + 255) / 256, 256, 0, g.stream>>>(device, prm);
+                    CUDA(cudaGetLastError());
+                }
+                launch_reads();
+                launch_integrate(0, use);
+                CUDA(cudaMemsetAsync(next, 0, sizeof(uint32_t), g.stream));
+                if (sh.readback) {
+                    count_positive<<<(sh.readback + 255ull) / 256, 256, 0, g.stream>>>(device, next, sh.readback);
+                    CUDA(cudaGetLastError());
+                }
+            }
+            g.finish(s, t);
+            return;
+        }
         CUDA(cudaMemsetAsync(counters, 0, (size_t)c.rounds * sizeof(uint32_t), g.stream));
         for (int r = 0; r < c.rounds; ++r) {
             if (sh.spans) {
@@ -733,13 +886,19 @@ static void verify(const Config& c, const Shape& sh, const std::vector<Particle>
     std::vector<Particle> state(sh.particles);
     std::vector<uint32_t> slots;
     cpu_init(state.data(), sh.particles);
+    // --inflight N >= 1: the decision of round g is the count after round g - N (initial state
+    // for g < N), kept in a queue of the last N counts; the writes are applied in place.
+    std::deque<uint32_t> lagged((size_t)c.inflight, cpu_count(state.data(), sh.readback));
     for (int f = 0; f < c.warmup + c.frames; ++f) for (int r = 0; r < c.rounds; ++r) {
         cpu_mutate(state.data(), sh, (uint32_t)f, (uint32_t)r, slots, 1);
-        uint32_t count = cpu_count(state.data(), sh.readback);
+        uint32_t count;
+        if (c.inflight == 0) count = cpu_count(state.data(), sh.readback);
+        else { count = lagged.front(); lagged.pop_front(); }
         for (auto& q : state) for (int step = 0; step < c.work; ++step) for (uint32_t k = 0; k < 3; ++k) {
             q.vel[k] = std::fma(hmab_center(count, k) - q.pos[k], HMAB_DT, q.vel[k]) * HMAB_DAMP;
             q.pos[k] = std::fma(q.vel[k], HMAB_DT, q.pos[k]);
         }
+        if (c.inflight > 0) lagged.push_back(cpu_count(state.data(), sh.readback));
     }
     if (memcmp(state.data(), actual.data(), sh.bytes)) {
         for (size_t i = 0; i < state.size(); ++i)
@@ -770,6 +929,7 @@ int main(int argc, char** argv) {
         s.frame_ms = ms_since(t);
         if (f >= c.warmup) frames.push_back(s);
     }
+    run.drain();
     auto state = run.final_state();
     uint64_t sum = fnv1a(state.data(), sh.bytes);
     if (c.verify) verify(c, sh, state);
@@ -789,18 +949,18 @@ int main(int argc, char** argv) {
     const char* track = dual && c.upload == Upload::Pages ? kTrackNames[(int)c.track] : "-";
     if (c.csv) {
         if (c.csv_header)
-            printf("chip,variant,upload,download,track,wait,threads,gpu_reads,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
+            printf("chip,variant,upload,download,track,wait,threads,gpu_reads,inflight,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
                    "frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum\n");
-        printf("%s,%s,%s,%s,%s,%s,%d,%d,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
-               g.prop.name, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads, (double)sh.bytes / kMB, c.rounds, c.work,
+        printf("%s,%s,%s,%s,%s,%s,%d,%d,%d,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
+               g.prop.name, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads, c.inflight, (double)sh.bytes / kMB, c.rounds, c.work,
                c.dirty, c.span, c.readback, c.page, c.dispatches, c.frames, med, p95, 1000.0 / med, m.cpu_ms / n,
                m.track_ms / n, m.encode_ms / n, m.wait_ms / n, m.gpu_ms / n, m.up_bytes / n / kMB, m.down_bytes / n / kMB,
                m.copy_cmds / n, m.faults / n, (unsigned long long)sum);
     } else {
         int runtime = 0, driver = 0;
         CUDA(cudaRuntimeGetVersion(&runtime)); CUDA(cudaDriverGetVersion(&driver));
-        printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s wait=%s threads=%d gpu_reads=%d\n",
-               g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads);
+        printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s wait=%s threads=%d gpu_reads=%d inflight=%d\n",
+               g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads, c.inflight);
         printf("cpu phase build: %s\n", hmab_cpu_build());
         printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
                (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);

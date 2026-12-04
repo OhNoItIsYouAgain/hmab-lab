@@ -21,6 +21,17 @@ A frame is `--rounds` rounds. One round:
 
 The frame index counts from 0 including warmup.
 
+### Rounds in flight (`--inflight N`, added 2026-12-04)
+
+`--inflight 0` (default) is the synchronous round above. With `--inflight N`, 1 <= N <= 16, up to N rounds are in flight and the CPU no longer waits for every round. Design and reasons: `docs/work/PLAN_inflight.md`.
+
+- Rounds are numbered globally, g = frame x rounds + round. The pipeline runs across frame boundaries and is drained before the checksum.
+- The CPU cannot write the state while the GPU still integrates earlier rounds, so every variant stages its writes. There are N + 1 host-visible staging copies of the state. Round g's mutate writes into copy g mod (N + 1), and the gather kernel of `--upload gather` copies the written ranges into the state: shared buffer (A), private buffer (B), VRAM (C) or mapped host memory (D).
+- The decision of round g is the count over the readback prefix of the state after round g - N; the initial state is used for g < N. The GPU copies that prefix into readback slot g mod (N + 1) after each integrate. The CPU waits on round g - N right before counting, and on round g - N - 1 before reusing the staging copy. The count does not include the CPU's own newer writes.
+- E keeps everything on the GPU. After round g's integrate, a count kernel writes the decision of round g + N into a ring of N + 1 counters.
+- Allowed: A, D and E; B and C with `--upload gather --download readback`. `--threads`, `--dispatches`, `--gpu-reads` and `--wait` work as before. `--state-mb` is at most 64. Other combinations exit with code 2.
+- `copy_cmds` per round: gather (1 on metal, 2 on nvidia, 0 without writes) plus 1 for the readback copy. `wait_ms` is the time blocked on old rounds, `gpu_ms` the sum of the retired rounds' GPU time.
+
 ## Variants
 
 | Variant | Lab | Mechanism |
@@ -52,7 +63,7 @@ Bit equality across labs is not required: Metal compiles with fast-math by defau
 One row per run (`--csv`, header with `--csv-header`):
 
 ```
-chip,variant,upload,download,track,wait,threads,gpu_reads,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,
+chip,variant,upload,download,track,wait,threads,gpu_reads,inflight,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,
 frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum
 ```
 
@@ -66,7 +77,7 @@ Times in ms, averaged per frame (except the frame time median and p95):
 
 `retained` in sweep tables = variant E frame time / variant frame time for the same workload. It compares architectures of different power: how much each loses to CPU-GPU cooperation relative to its own baseline.
 
-`wait` (added 2026-12-03), `threads` and `gpu_reads` (added 2026-12-04) are part of the join key; CSV files written before them have no such column and were measured with `block`, 1 thread and 1 GPU pass.
+`wait` (added 2026-12-03), `threads`, `gpu_reads` and `inflight` (added 2026-12-04) are part of the join key; CSV files written before them have no such column and were measured with `block`, 1 thread, 1 GPU pass and no rounds in flight.
 
 ## Presets (`make sweep PRESET=...`)
 
@@ -84,6 +95,7 @@ Every sweep takes `WAIT=block|spin` (default `block`) and `FRAMES` / `WARMUP` (d
 | `blockfill` | DirectDough's question 2: fill of a 64 KiB block at which copying the whole block beats exact ranges |
 | `tracking` | DirectDough's question 3: soft / mprotect / writewatch page tracking with 1, 2, 4, 8 CPU writer threads |
 | `gpureads` | DirectDough's question 1: data the CPU rewrites every frame, read by the GPU 1-32 times per frame, 1-64 MB: zero-copy vs copy-to-VRAM |
+| `inflight` | rounds in flight, N = 0, 1, 2, 4, 8, 16: 32 MB / 8 rounds (spans 64 KiB and 4 KiB, dirty 0.05 and 0.2, readback 0.05 and 0.25) and 1 MB / 32 rounds; A or C/D variants with gather, and E |
 | `gather` | exact ranges by one gather kernel vs one copy command per range (`--upload gather` vs `spans`), on the `blockfill` grid (download full) and the `crossover` grid (64 KiB spans) |
 
 `--upload gather` is not in the grids that run every policy (`ab`, `recomp`), so their rows stay as before; `make check` includes it in the checksum invariant.

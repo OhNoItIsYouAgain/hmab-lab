@@ -39,6 +39,8 @@ WRITEWATCH = ["--variant", "dual", "--upload", "pages", "--download", "full", "-
 # grids that run every variant stay as they were; make check includes it, preset "gather" runs it.
 GATHER = ["--variant", "dual", "--upload", "gather", "--download", "readback"]
 CHECKED = {**VARIANTS, "C dual gather": GATHER}
+# --inflight N >= 1 (rounds in flight): every variant stages its writes; dual only with gather.
+INFLIGHT_VARIANTS = {"C dual gather": GATHER, "D zerocopy": VARIANTS["D zerocopy"], "E gpu": VARIANTS["E gpu"]}
 
 CHECK_CASES = [
     ["--dirty", "0.2", "--span", "256", "--readback", "1.0"],
@@ -53,7 +55,7 @@ def run(args):
     if out.returncode != 0:
         sys.exit(f"hmab {' '.join(args)} failed:\n{out.stderr}")
     rows = list(csv.DictReader(io.StringIO(out.stdout)))
-    if len(rows) != 1 or len(rows[0]) != 30 or None in rows[0] or None in rows[0].values():
+    if len(rows) != 1 or len(rows[0]) != 31 or None in rows[0] or None in rows[0].values():
         sys.exit(f"invalid CSV from hmab: {out.stdout!r}")
     row = rows[0]
     for column in COLUMNS:
@@ -130,6 +132,24 @@ def check():
         ok = len(set(sums.values())) == 1
         failed |= not ok
         print(f"{'OK  ' if ok else 'FAIL'} CPU reference + traffic/fault counts: {' '.join(case)}", flush=True)
+    # Rounds in flight: one state per N across variants and the CPU reference (decision from
+    # the state N rounds back), different states for different N, extra knobs do not change it.
+    for case in CHECK_CASES[:2]:
+        per_n = {}
+        for n in ("1", "2", "4"):
+            sums = {name: run(base + case + v + ["--inflight", n])["checksum"] for name, v in INFLIGHT_VARIANTS.items()}
+            extra_run = run(base + case + GATHER + ["--inflight", n, "--threads", "2", "--wait", "spin", "--gpu-reads", "2"])["checksum"]
+            ok = len(set(sums.values())) == 1 and extra_run in sums.values()
+            failed |= not ok
+            per_n[n] = next(iter(sums.values()))
+            print(f"{'OK  ' if ok else 'FAIL'} --inflight {n}, {' '.join(case)}: {sorted(set(sums.values()) | {extra_run})}", flush=True)
+        ok = len(set(per_n.values())) == len(per_n) and seen[" ".join(case)] not in per_n.values()
+        failed |= not ok
+        print(f"{'OK  ' if ok else 'FAIL'} --inflight 0/1/2/4 give different states, {' '.join(case)}", flush=True)
+    for name, v in INFLIGHT_VARIANTS.items():
+        run(["--state-mb", "0.10", "--span", "96", "--dirty", "0.7", "--readback", "0.13", "--dispatches", "13",
+             "--rounds", "2", "--frames", "3", "--warmup", "1", "--inflight", "3", "--verify"] + v)
+    print("OK   --inflight 3: CPU reference for C gather, D, E", flush=True)
     invalid = [
         ['--upload', 'full', '--download', 'readback'],
         ['--upload', 'pages', '--download', 'readback'],
@@ -139,6 +159,8 @@ def check():
         ['--page', '1'], ['--state-mb', 'nan'], ['--state-mb', 'inf'],
         ['--dirty', 'abc'], ['--dirty', '1.1'], ['--readback', '-0.1'],
         ['--dispatches', '999999999'], ['--rounds', '1.5'], ['--frames'],
+        ['--inflight', '17'], ['--inflight', '-1'], ['--inflight', '1', '--upload', 'spans', '--download', 'readback'],
+        ['--inflight', '1', '--upload', 'gather', '--download', 'full'],
     ]
     for args in invalid:
         result = subprocess.run([str(BIN), '--state-mb', '0.03', *args], capture_output=True, text=True)
@@ -215,6 +237,7 @@ TRACKING_GRID = [(span, d, t) for span in ["256", "4096"] for d in ["0.02", "0.2
 # frame. Zero-copy (D) pays a PCIe pass per read; copy-to-VRAM (C) pays the copy once and
 # reads VRAM. One round per frame, the whole state rewritten in 64 KiB spans, no readback.
 GPUREADS_COMMON = ["--rounds", "1", "--span", "65536", "--dirty", "1.0", "--readback", "0"]
+INFLIGHT_N = ["0", "1", "2", "4", "8", "16"]
 GPUREADS_GRID = [(mb, n) for mb in ["1", "4", "16", "64"] for n in ["1", "2", "4", "8", "16", "32"]]
 
 PRESETS = {
@@ -255,6 +278,12 @@ PRESETS = {
               + [(n, ["--state-mb", "32", "--rounds", "8", "--span", "65536", "--dirty", d, "--readback", rb] + v)
                  for rb in ["0.0", "0.25", "0.5", "1.0"] for d in ["0.05", "0.2", "0.5"]
                  for n, v in [("C dual spans", VARIANTS["C dual spans"]), ("C dual gather", GATHER)]],
+    # Rounds in flight (step 3e, docs/work/PLAN_inflight.md): N = 0 is the synchronous mode.
+    "inflight": [(n, ["--state-mb", "32", "--rounds", "8", "--span", span, "--dirty", d, "--readback", rb, "--inflight", k] + v)
+                 for span in ["65536", "4096"] for d in ["0.05", "0.2"] for rb in ["0.05", "0.25"]
+                 for k in INFLIGHT_N for n, v in INFLIGHT_VARIANTS.items()]
+                + [(n, ["--state-mb", "1", "--rounds", "32", "--dirty", "0.05", "--readback", "0.05", "--inflight", k] + v)
+                   for k in INFLIGHT_N for n, v in INFLIGHT_VARIANTS.items()],
     "gpureads": [(name, GPUREADS_COMMON + ["--state-mb", mb, "--gpu-reads", n] + VARIANTS[name])
                  for mb, n in GPUREADS_GRID for name in ["C dual spans", "D zerocopy", "E gpu"]],
 }
@@ -284,7 +313,7 @@ def sweep(preset, frames=60, warmup=10, wait='block'):
         print(f"  {name:16} {' '.join(args)}  ->  {float(row['frame_ms_med']):.3f} ms", flush=True)
     # Retained performance: GPU-only frame time / variant frame time for the same workload.
     def key(r):
-        return tuple(r[k] for k in ("state_mb", "rounds", "work", "dirty", "span", "readback", "page", "dispatches", "frames"))
+        return tuple(r[k] for k in ("state_mb", "rounds", "work", "dirty", "span", "readback", "page", "dispatches", "frames", "inflight"))
 
     base = {key(r): float(r["frame_ms_med"]) for r in rows if r["variant"] == "gpu"}
     hdr = ["label", "state_mb", "rounds", "dispatches"] + COLUMNS + ["retained"]
