@@ -2,63 +2,52 @@
 
 <p align="center"><img src="docs/cuda-metal.png" width="450"></p>
 
-**HMAB - Heterogeneous Memory Architecture Benchmark.** An experiment that looks for workloads where the unified memory of Apple Silicon (UMA) does better than a PC with an NVIDIA card and split RAM/VRAM - despite the card's more than tenfold compute advantage.
+**An Apple M1 beats an RTX 3090 at sharing memory between CPU and GPU - not because it is faster, but because it never has to know what changed.** When a PC has to mirror the CPU's memory into VRAM, as an emulator of a unified-memory console must, the M1 is faster or level in every case we measured, up to 2.1x, although the 3090 runs the same work on the GPU alone 11x faster. When the PC knows what changed and copies only that, it wins as long as the CPU touches less than about the whole state per frame.
 
-It does not measure the GPU as an accelerator. It measures CPU and GPU as one cooperating system: both sides keep modifying a shared state and need each other's results.
+Three things carry this result.
 
-## Where the topic comes from
+## 1. Mirroring memory costs the PC more than its GPU saves
 
-Console game recompilations on PC (e.g. Xbox -> PC) lose performance not in shaders but in memory synchronization. The console has one memory pool for CPU and GPU, the PC has two, so every frame the emulator keeps two copies of the state in sync: it tracks game writes with page protection, copies 32 MB when only 6 MB changed, translates ~14k calls on a single thread and waits for GPU results to come back. The full conversation this project grew out of (in Polish): [docs/wydajnosc-rekompilacji-gier.md](docs/wydajnosc-rekompilacji-gier.md).
+<p align="center"><img src="docs/figures/crossover.svg" width="900"></p>
 
-Research question: where is the crossover - at what CPU<->GPU exchange frequency, state size and scatter of changes does the memory architecture advantage outweigh the compute advantage.
+Every dot is one workload: the CPU rewrites and reads back part of a shared 32 MB state, then the GPU steps a particle simulation over all of it, eight times per frame. Black dots are the PC mirroring the whole state - all of them sit on the M1's side. Hollow dots are the PC copying only what changed - they cross over to the PC's side as soon as the CPU touches less of the state. How the CPU waits for the GPU moves the line: a sleeping thread wakes up slower on the M1, a spinning one does not.
 
-## Layout
+## 2. Moving data: copy it, and copy it coarsely
 
-| Path | Contents |
-|---|---|
-| [docs/hmab-protocol.md](docs/hmab-protocol.md) | contract shared by the labs: workload, variants, flags, CSV, invariant |
-| [docs/findings.md](docs/findings.md) | conclusions so far, crossover rule, next steps |
-| [common/hmab_spec.h](common/hmab_spec.h) | single source of truth for workload values (C++, Metal, CUDA) |
-| [metal-lab/](metal-lab/) | Apple Silicon implementation (Metal) - done |
-| [cuda-lab/](cuda-lab/) | PC implementation for the RTX 3090 (CUDA) - done |
+<p align="center"><img src="docs/figures/gpureads.svg" width="900"></p>
 
-## Quick start
+Data the CPU rewrites every frame should be copied to VRAM, not read across PCIe: reading in place costs a full bus pass per read and loses from the first read at 4 MB and up. Even on the M1's unified memory a private copy wins after 4-8 reads - unified memory removes the copy, not the cost of reading memory the CPU just wrote. And when only parts of a block changed, copying the whole 64 KiB block usually beats copying the exact ranges: copy commands cost far more than bytes ([details](docs/summary.md#4-copy-coarsely)).
 
-macOS on Apple Silicon, Xcode with the Metal toolchain, Python 3:
+## 3. Finding what changed is the expensive part
+
+<p align="center"><img src="docs/figures/tracking.svg" width="900"></p>
+
+Catching the CPU's write faults costs microseconds per page and stops scaling at 2-4 writer threads on both machines. Windows' `GetWriteWatch` takes no faults, keeps scaling and is the cheapest in every case. GPU compute and PCIe bandwidth were never the limit; the bookkeeping around the copies was.
+
+**More:** [results in plain words](docs/summary.md) - the numbers behind every chart ([figures/data.md](docs/figures/data.md)) - the benchmark contract ([hmab-protocol.md](docs/hmab-protocol.md)) - predictions made before the PC was measured ([findings.md](docs/findings.md)) - the run-by-run reports ([docs/work/](docs/work/)).
+
+## Where this comes from
+
+Console games recompiled for the PC lose speed not in shaders but in memory synchronization: the console has one memory pool for CPU and GPU, the PC has two, so every frame the emulator tracks what the game wrote, copies it, and waits for the GPU's results to come back. A developer working on such an emulator described the bottleneck, later answered our questions and asked three of his own; [the summary](docs/summary.md) answers them (sections 3-5). The background conversation is in [docs/wydajnosc-rekompilacji-gier.md](docs/wydajnosc-rekompilacji-gier.md) (Polish).
+
+## Run it
+
+Two labs implement one workload contract ([common/hmab_spec.h](common/hmab_spec.h)) and end every run in a bit-identical state - across all variants on one machine and across both machines:
+
+| Lab | Machine | Build |
+|---|---|---|
+| [metal-lab/](metal-lab/) | Apple Silicon, Metal | macOS, Xcode with the Metal toolchain, Python 3 |
+| [cuda-lab/](cuda-lab/) | NVIDIA GPU, CUDA | Windows (CUDA, Visual Studio Build Tools, CMake, clang-cl) or Linux, Python 3 |
 
 ```sh
-make                 # build metal-lab
-make check           # invariant: every variant ends in an identical state
-make sweep PRESET=ab # measurement -> metal-lab/results/*.csv (ab | rounds | state | recomp | dispatches | crossover | latency)
-make sweep-all       # all presets
-make run ARGS="--variant dual --upload pages --track mprotect"
-make help            # program flags
+make check                            # every variant ends in the same state
+make sweep PRESET=crossover           # one measurement grid -> <lab>/results/*.csv + .json
+make sweep PRESET=crossover WAIT=spin # the same with a spinning CPU wait
+make figures                          # redraw docs/figures from the newest results
+make help                             # all program flags
 ```
 
-Targets go to the lab selected by `LAB` (default `metal-lab`), e.g. `make check LAB=cuda-lab`.
-
-## Variants
-
-| Variant | Where | Mechanism |
-|---|---|---|
-| A `uma` | M1 | one shared buffer, CPU and GPU read and write it directly |
-| B `dual` | M1 | discrete-GPU discipline played out on UMA: two copies + copies every round |
-| C `dual` | RTX 3090 | pinned RAM + VRAM, copies over PCIe |
-| D `zerocopy` | RTX 3090 | GPU reads and writes host memory directly over PCIe |
-| E `gpu` | both | everything on the GPU, one sync per frame - the baseline |
-
-A vs B on the same M1 isolates the pure cost of keeping two copies. M1 and RTX 3090 are compared on `retained` = variant E time / variant time: the share of its own performance each architecture keeps when CPU and GPU cooperate.
-
-## Status (2026-12-03)
-
-Hardware: Apple M1 (8-core GPU, 16 GB) and a PC with an RTX 3090.
-
-- **metal-lab** - working, `make check` green (4 workloads x 6 variants, identical checksums). First measurements in [metal-lab/README.md](metal-lab/README.md) and `metal-lab/results/`:
-  - two copies cost ~1.6-1.7x frame time even on UMA,
-  - copying only the changed ranges with scattered writes is 3.3x slower than copying everything (hundreds of thousands of copy commands, ~0.7 us of encoding each),
-  - write tracking with mprotect costs ~5 us per page,
-  - with the numbers from the recomp report, 8000 GPU dispatches dominate (~2.5 us each on M1).
-- **cuda-lab** - working: variants C, D, E, seven matching presets, checksum/reference validation and first RTX 3090 measurements. See [cuda-lab/README.md](cuda-lab/README.md) and `cuda-lab/results/`.
+Targets go to `metal-lab` by default; `LAB=cuda-lab` selects the other lab (on Windows also `cuda-lab/build.ps1 -Action <target>`). Presets and flags: [docs/hmab-protocol.md](docs/hmab-protocol.md).
 
 ## License
 

@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 400" width="980" height="400" role="img" aria-labelledby="t d"><title id="t">Copy the whole block or only what changed</title><desc id="d">Ratio of whole-block to exact-range copy time against block fill. With small writes the whole block wins at any fill; with 4 KiB writes the break-even is around 5-10% fill, on both machines.</desc><style>
+.bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.grid{stroke:#e4e3df}.axis{stroke:#b9b8b2}.tie{stroke:#52514e}.ink{stroke:#0b0b0b}.inkf{fill:#0b0b0b}
+.m1{stroke:#2a78d6}.pc{stroke:#eb6834}.m1f{fill:#2a78d6}.pcf{fill:#eb6834}.m1r{fill:#2a78d6;opacity:.08}.pcr{fill:#eb6834;opacity:.08}
+@media (prefers-color-scheme: dark){
+.bg{fill:#1a1a19}.t1{fill:#ffffff}.t2{fill:#c3c2b7}.grid{stroke:#383835}.axis{stroke:#5d5c57}.tie{stroke:#c3c2b7}.ink{stroke:#ffffff}.inkf{fill:#ffffff}
+.m1{stroke:#3987e5}.pc{stroke:#d95926}.m1f{fill:#3987e5}.pcf{fill:#d95926}.m1r{fill:#3987e5;opacity:.16}.pcr{fill:#d95926;opacity:.16}}
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:12px}
+.title{font-size:13px;font-weight:600}.small{font-size:11px}
+</style>
+<rect class="bg" width="980" height="400" rx="8"/>
+<line class="m1" x1="120" x2="146" y1="26" y2="26" stroke-width="2"/>
+<text class="t1 small" x="152" y="30">M1</text>
+<line class="pc" x1="172.4" x2="198.4" y1="26" y2="26" stroke-width="2"/>
+<text class="t1 small" x="204.4" y="30">PC</text>
+<line class="ink" x1="224.8" x2="250.8" y1="26" y2="26" stroke-width="2"/>
+<text class="t1 small" x="256.8" y="30">256 B writes</text>
+<line class="ink" x1="339.20000000000005" x2="365.20000000000005" y1="26" y2="26" stroke-width="2" stroke-dasharray="6 4"/>
+<text class="t1 small" x="371.20000000000005" y="30">4 KiB writes</text>
+<text class="t1 title" x="120" y="60">Copying the whole 64 KiB block vs only the bytes that changed</text>
+<line class="grid" x1="120" x2="760" y1="309.2" y2="309.2" stroke-width="1"/>
+<text class="t2 small" x="114" y="313.2" text-anchor="end">10x faster</text>
+<line class="grid" x1="120" x2="760" y1="236.0" y2="236.0" stroke-width="1"/>
+<text class="t2 small" x="114" y="240.0" text-anchor="end">4x faster</text>
+<line class="grid" x1="120" x2="760" y1="180.7" y2="180.7" stroke-width="1"/>
+<text class="t2 small" x="114" y="184.7" text-anchor="end">2x faster</text>
+<line class="grid" x1="120" x2="760" y1="125.3" y2="125.3" stroke-width="1"/>
+<text class="t2 small" x="114" y="129.3" text-anchor="end">same</text>
+<line class="grid" x1="120" x2="760" y1="70.0" y2="70.0" stroke-width="1"/>
+<text class="t2 small" x="114" y="74.0" text-anchor="end">2x slower</text>
+<line class="axis" x1="120.0" x2="120.0" y1="350" y2="354" stroke-width="1"/>
+<text class="t2 small" x="120.0" y="367" text-anchor="middle">1%</text>
+<line class="axis" x1="218.6" x2="218.6" y1="350" y2="354" stroke-width="1"/>
+<text class="t2 small" x="218.6" y="367" text-anchor="middle">2%</text>
+<line class="axis" x1="348.9" x2="348.9" y1="350" y2="354" stroke-width="1"/>
+<text class="t2 small" x="348.9" y="367" text-anchor="middle">5%</text>
+<line class="axis" x1="447.5" x2="447.5" y1="350" y2="354" stroke-width="1"/>
+<text class="t2 small" x="447.5" y="367" text-anchor="middle">10%</text>
+<line class="axis" x1="546.1" x2="546.1" y1="350" y2="354" stroke-width="1"/>
+<text class="t2 small" x="546.1" y="367" text-anchor="middle">20%</text>
+<line class="axis" x1="676.4" x2="676.4" y1="350" y2="354" stroke-width="1"/>
+<text class="t2 small" x="676.4" y="367" text-anchor="middle">50%</text>
+<line class="axis" x1="760.0" x2="760.0" y1="350" y2="354" stroke-width="1"/>
+<text class="t2 small" x="760.0" y="367" text-anchor="middle">90%</text>
+<line class="axis" x1="120" x2="760" y1="350" y2="350" stroke-width="1"/>
+<text class="t2 small" x="440.0" y="384" text-anchor="middle">how much of each 64 KiB block the CPU wrote</text>
+<text class="t2 small" transform="translate(36,210.0) rotate(-90)" text-anchor="middle">whole-block copy vs exact ranges</text>
+<line class="tie" x1="120" x2="760" y1="125.3" y2="125.3" stroke-width="1.5" stroke-dasharray="1 3"/>
+<text class="t2 small" x="756" y="120.3" text-anchor="end">break-even</text>
+<text class="t2 small" x="756" y="342" text-anchor="end">below the line: copy the whole block</text>
+<text class="t2 small" x="756" y="86" text-anchor="end">above: copy only the changed ranges</text>
+<path class="m1" d="M120.0,146.9 L218.6,143.3 L348.9,175.3 L447.5,189.2 L546.1,217.6 L625.7,234.3 L676.4,233.1 L734.1,225.0 L760.0,218.1" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="m1f" cx="120.0" cy="146.9" r="4" stroke="none"><title>M1, 256 B writes: 0.763</title></circle>
+<circle class="m1f" cx="218.6" cy="143.3" r="4" stroke="none"><title>M1, 256 B writes: 0.799</title></circle>
+<circle class="m1f" cx="348.9" cy="175.3" r="4" stroke="none"><title>M1, 256 B writes: 0.535</title></circle>
+<circle class="m1f" cx="447.5" cy="189.2" r="4" stroke="none"><title>M1, 256 B writes: 0.45</title></circle>
+<circle class="m1f" cx="546.1" cy="217.6" r="4" stroke="none"><title>M1, 256 B writes: 0.315</title></circle>
+<circle class="m1f" cx="625.7" cy="234.3" r="4" stroke="none"><title>M1, 256 B writes: 0.256</title></circle>
+<circle class="m1f" cx="676.4" cy="233.1" r="4" stroke="none"><title>M1, 256 B writes: 0.26</title></circle>
+<circle class="m1f" cx="734.1" cy="225.0" r="4" stroke="none"><title>M1, 256 B writes: 0.287</title></circle>
+<circle class="m1f" cx="760.0" cy="218.1" r="4" stroke="none"><title>M1, 256 B writes: 0.313</title></circle>
+<path class="m1" d="M120.0,120.2 L218.6,119.9 L348.9,121.0 L447.5,133.6 L546.1,140.1 L625.7,126.7 L676.4,127.1 L734.1,137.1 L760.0,136.4" fill="none" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="m1f" cx="120.0" cy="120.2" r="4" stroke="none"><title>M1, 4 KiB writes: 1.067</title></circle>
+<circle class="m1f" cx="218.6" cy="119.9" r="4" stroke="none"><title>M1, 4 KiB writes: 1.071</title></circle>
+<circle class="m1f" cx="348.9" cy="121.0" r="4" stroke="none"><title>M1, 4 KiB writes: 1.056</title></circle>
+<circle class="m1f" cx="447.5" cy="133.6" r="4" stroke="none"><title>M1, 4 KiB writes: 0.902</title></circle>
+<circle class="m1f" cx="546.1" cy="140.1" r="4" stroke="none"><title>M1, 4 KiB writes: 0.831</title></circle>
+<circle class="m1f" cx="625.7" cy="126.7" r="4" stroke="none"><title>M1, 4 KiB writes: 0.983</title></circle>
+<circle class="m1f" cx="676.4" cy="127.1" r="4" stroke="none"><title>M1, 4 KiB writes: 0.978</title></circle>
+<circle class="m1f" cx="734.1" cy="137.1" r="4" stroke="none"><title>M1, 4 KiB writes: 0.863</title></circle>
+<circle class="m1f" cx="760.0" cy="136.4" r="4" stroke="none"><title>M1, 4 KiB writes: 0.871</title></circle>
+<path class="pc" d="M120.0,152.8 L218.6,183.1 L348.9,233.6 L447.5,271.6 L546.1,307.5 L625.7,322.8 L676.4,327.1 L734.1,332.7 L760.0,308.1" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="pcf" cx="120.0" cy="152.8" r="4" stroke="none"><title>PC, 256 B writes: 0.709</title></circle>
+<circle class="pcf" cx="218.6" cy="183.1" r="4" stroke="none"><title>PC, 256 B writes: 0.485</title></circle>
+<circle class="pcf" cx="348.9" cy="233.6" r="4" stroke="none"><title>PC, 256 B writes: 0.258</title></circle>
+<circle class="pcf" cx="447.5" cy="271.6" r="4" stroke="none"><title>PC, 256 B writes: 0.16</title></circle>
+<circle class="pcf" cx="546.1" cy="307.5" r="4" stroke="none"><title>PC, 256 B writes: 0.102</title></circle>
+<circle class="pcf" cx="625.7" cy="322.8" r="4" stroke="none"><title>PC, 256 B writes: 0.084</title></circle>
+<circle class="pcf" cx="676.4" cy="327.1" r="4" stroke="none"><title>PC, 256 B writes: 0.08</title></circle>
+<circle class="pcf" cx="734.1" cy="332.7" r="4" stroke="none"><title>PC, 256 B writes: 0.075</title></circle>
+<circle class="pcf" cx="760.0" cy="308.1" r="4" stroke="none"><title>PC, 256 B writes: 0.101</title></circle>
+<path class="pc" d="M120.0,124.3 L218.6,119.2 L348.9,125.8 L447.5,134.3 L546.1,152.2 L625.7,163.3 L676.4,168.2 L734.1,166.0 L760.0,163.7" fill="none" stroke-width="2" stroke-dasharray="6 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="pcf" cx="120.0" cy="124.3" r="4" stroke="none"><title>PC, 4 KiB writes: 1.013</title></circle>
+<circle class="pcf" cx="218.6" cy="119.2" r="4" stroke="none"><title>PC, 4 KiB writes: 1.08</title></circle>
+<circle class="pcf" cx="348.9" cy="125.8" r="4" stroke="none"><title>PC, 4 KiB writes: 0.994</title></circle>
+<circle class="pcf" cx="447.5" cy="134.3" r="4" stroke="none"><title>PC, 4 KiB writes: 0.894</title></circle>
+<circle class="pcf" cx="546.1" cy="152.2" r="4" stroke="none"><title>PC, 4 KiB writes: 0.715</title></circle>
+<circle class="pcf" cx="625.7" cy="163.3" r="4" stroke="none"><title>PC, 4 KiB writes: 0.621</title></circle>
+<circle class="pcf" cx="676.4" cy="168.2" r="4" stroke="none"><title>PC, 4 KiB writes: 0.585</title></circle>
+<circle class="pcf" cx="734.1" cy="166.0" r="4" stroke="none"><title>PC, 4 KiB writes: 0.601</title></circle>
+<circle class="pcf" cx="760.0" cy="163.7" r="4" stroke="none"><title>PC, 4 KiB writes: 0.619</title></circle>
+<text class="t1 small" x="768.0" y="140.4">M1, 4 KiB writes</text>
+<text class="t1 small" x="768.0" y="167.7">PC, 4 KiB writes</text>
+<text class="t1 small" x="768.0" y="222.1">M1, 256 B writes</text>
+<text class="t1 small" x="768.0" y="312.1">PC, 256 B writes</text>
+</svg>
