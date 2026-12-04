@@ -1,0 +1,2 @@
+label,chip,variant,upload,download,track,wait,threads,gpu_reads,inflight,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum
+dual spans,NVIDIA GeForce RTX 3090,dual,spans,full,-,block,1,1,0,32.00,4,16,0.9000,256,0.0000,65536,1,60,264.3579,291.2513,3.78,14.0741,1.3983,183.1084,68.3854,250.1991,75.962,128.000,126475,0,ac2c969d6194175a
