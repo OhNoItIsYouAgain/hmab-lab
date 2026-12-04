@@ -57,12 +57,16 @@ DirectDough's emulator keeps about 20 submissions in flight, so it waits only wh
 - **Zero-copy gets worse:** gathering the staging copy into host memory crosses PCIe twice, 21-33 ms per frame at N = 4 against 2.5-8.8 ms for the copy to VRAM.
 - **N = 1 brings little;** the gain starts at N = 2. Beyond N = 4 frames change by under 10%, except in `latency`, where N = 16 still helps.
 
-Limits of this test:
-- Its grid has small writes (5-20% of the state) and small readbacks (5-25%), the region where the PC copying exact ranges already led.
-- The CPU knows exactly what it wrote. Tracking unknown writes, as an emulator must, is not part of this mode.
-- The M1's best region, near-full touch or untracked writes, is therefore not measured with rounds in flight.
+**Where the M1 led, rounds in flight move the lead to the PC.** This second grid (`inflight-wide`) uses the high-touch `crossover` rows: 20-50% of the state written and 50-100% read back per exchange, 32 MB, 8 exchanges per frame.
+- **The M1 does not gain.** Its shared memory goes 0.86-1.29x with a blocking wait and 0.77-1.01x with a spinning wait. Staging and the readback copy are now as large as the state, and its CPU time rises with them, up to ~1.85x, with no extra CPU work. A plausible cause is CPU and GPU sharing one memory system [INFERRED].
+- **The PC copying exact ranges gains 1.44-1.59x.** Its GPU work and copies hide behind the CPU phase; its CPU time rises only 9-34%.
+- **Best of N against best of N, the PC is faster in all four rows:** 1.29-1.64x with a blocking wait, 1.13-1.56x with a spinning wait. Without rounds in flight the M1 had led in two of the four rows (blocking) and three (spinning). With a spinning wait the PC needs N = 4; at N = 2 one row still loses (0.88x).
 
-[M1 side](work/findings_0412_1540.md), [PC side](work/findings_0412_1640.md), [design](work/PLAN_inflight.md)
+Limits:
+- In both grids the CPU knows exactly what it wrote. Tracking unknown writes, as an emulator must, is not part of this mode yet.
+- The M1's synchronous lead against a PC that copies the whole state (37 of 43 comparisons) is untouched. That PC cannot use rounds in flight without knowing what changed.
+
+[M1 side](work/findings_0412_1540.md), [PC side](work/findings_0412_1640.md), [high-touch rows: M1](work/findings_0412_1730.md), [PC](work/findings_0412_1735.md), [design](work/PLAN_inflight.md)
 
 ## 3. Read data in place or copy it first?
 

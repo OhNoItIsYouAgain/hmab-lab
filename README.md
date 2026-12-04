@@ -4,7 +4,7 @@
 
 **Keeping one state in sync between a CPU and a GPU costs per operation, not per byte.** On a PC with an RTX 3090, the most scattered workload in this benchmark fell from 287 ms to 26 ms per frame once two operations were removed. The first was one copy call per changed range; the second was the sort that builds the list of those ranges. The same two steps took an Apple M1 from 160 ms to 46 ms. Its unified memory needs 38 ms on that workload without copying at all.
 
-Unified memory still wins where the PC copies the whole state every exchange: across 43 matched comparisons the M1 was faster in 37, tied in five and lost one. A PC that copies only what changed, cheaply, wins wherever the CPU touches less than about the whole state per exchange (with a blocking wait; about half to two thirds of it with a spinning wait).
+Unified memory still wins where the PC copies the whole state every exchange and both wait for each exchange: across 43 matched comparisons the M1 was faster in 37, tied in five and lost one. Once the CPU knows what it wrote and keeps several exchanges in flight, the PC led in every case measured, including the rows where the M1 had led. A PC that copies only what changed, cheaply, wins wherever the CPU touches less than about the whole state per exchange (with a blocking wait; about half to two thirds of it with a spinning wait).
 
 ## The story in one workload
 
@@ -37,7 +37,7 @@ Each panel shows the same 12 combinations of CPU writes and readback, with eight
 
 How the CPU waits matters on the M1: a sleeping thread wakes up ~0.4-0.5 ms later after every exchange. [Results by strategy](docs/summary.md#1-how-the-transfer-strategy-changes-frame-time)
 
-**When the CPU stops waiting for every exchange.** With several rounds in flight, as in the emulator this project started from, the M1's fixed cost per exchange mostly disappears. With 1 MB exchanged 32 times per frame, the PC's lead shrinks from 6.5x to 1.7x. But overlapping rounds also take away unified memory's "no copy": the CPU cannot write state the GPU is still working on, so the M1 stages its writes too. This test covers small writes the CPU knows about, where the PC leads 1.9-4.3x. Near-full touch and tracked writes are not measured in this mode yet. [Rounds in flight](docs/summary.md#rounds-in-flight-the-cpu-stops-waiting-for-every-exchange)
+**When the CPU stops waiting for every exchange.** With several rounds in flight, as in the emulator this project started from, the M1's fixed cost per exchange mostly disappears. With 1 MB exchanged 32 times per frame, the PC's lead shrinks from 6.5x to 1.7x. But overlapping rounds also take away unified memory's "no copy": the CPU cannot write state the GPU is still working on, so the M1 stages its writes too. On small writes the PC leads 1.9-4.3x. On the high-touch rows where the M1 led synchronously, the M1 does not gain, because its copies are now as large as the state, while the PC gains 1.4-1.6x. There the PC ends 1.3-1.6x ahead with a blocking wait and 1.1-1.6x ahead with a spinning wait. This holds while the CPU knows what it wrote; tracked writes are not measured in this mode yet. [Rounds in flight](docs/summary.md#rounds-in-flight-the-cpu-stops-waiting-for-every-exchange)
 
 ## Paths already walked
 
@@ -59,7 +59,7 @@ Each of these was measured on both machines where it applies; the link has the n
 ## Still open
 
 - The cost of one D3D12 `CopyBufferRegion`. It decides whether the copy-granularity answer holds for a D3D12 emulator: a Vulkan copy range costs ~0.06 us, a CUDA copy call ~2 us.
-- Rounds in flight where the M1 led: near-full touch, and writes that have to be tracked rather than known.
+- Rounds in flight with writes that have to be tracked rather than known, as in an emulator.
 - A preset modelled on the emulator's own numbers: 64 KiB blocks with 4 KiB sub-bits, ~6,000 checks and ~400 copies per frame, blocks coming back only when the CPU touches them.
 
 **More:**
