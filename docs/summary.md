@@ -37,6 +37,33 @@ The dispatch result below uses full copying. The latency and scattered-write res
 
 A CPU thread that sleeps until the GPU finishes wakes up slower: on the M1 the next CPU phase starts with a penalty of ~0.4-0.5 ms per exchange, and spinning instead of sleeping shortens M1 frames by 12-36%. The PC's copy path hardly notices the difference (5-8%). So with spinning on both machines the M1 wins more cases, with sleeping the PC does. Which one is right depends on what is modelled: a game's render thread spins on its fence, the emulator DirectDough works on waits by sleeping. Details: [work/findings_0312_2340.md](work/findings_0312_2340.md), [work/findings_0412_0005.md](work/findings_0412_0005.md).
 
+### Rounds in flight: the CPU stops waiting for every exchange
+
+DirectDough's emulator keeps about 20 submissions in flight, so it waits only when it needs GPU results. `--inflight N` models that.
+- The CPU writes each round into a staging copy, and one gather kernel moves the writes into the state.
+- The CPU decides on GPU results N rounds old.
+- Both labs end bit for bit in the same state: 162 of 162 rows, under both wait modes.
+
+- **The M1's fixed cost per exchange mostly disappears.** `latency` (1 MB, 32 exchanges per frame), blocking wait:
+  - M1 shared memory: 14.2 ms at N = 0, 2.0 ms at N = 16 (7.2x);
+  - PC, exact ranges by gather: 2.19 to 1.14 ms (1.9x).
+
+  The gap between the machines shrinks from 6.5x to 1.7x, and from 5.0x to 2.7x with a spinning wait.
+- **With a large state, both machines stop at their slower unit from N = 2 on.** 32 MB, 8 exchanges:
+  - The M1 settles at its GPU time, 11-18 ms per frame. Staging adds GPU work there: the gather and the readback copy.
+  - The PC settles at its GPU time with 5% writes and at its CPU time with 20% writes, 2.5-8.8 ms in all.
+  - In these rows the PC copying exact ranges was already 1.9-3.9x faster than the M1 at N = 0, and stays 1.9-4.3x faster at N = 4.
+- **Overlapping rounds take away unified memory's "no copy".** The CPU cannot write state the GPU is still working on, so the M1 has to stage its writes too. Its shared-memory and private-copy variants then run within 5% of each other in 81 of 90 rows, against 1.0-1.6x apart without rounds in flight. What unified memory still saves is the trip over PCIe.
+- **Zero-copy gets worse:** gathering the staging copy into host memory crosses PCIe twice, 21-33 ms per frame at N = 4 against 2.5-8.8 ms for the copy to VRAM.
+- **N = 1 brings little;** the gain starts at N = 2. Beyond N = 4 frames change by under 10%, except in `latency`, where N = 16 still helps.
+
+Limits of this test:
+- Its grid has small writes (5-20% of the state) and small readbacks (5-25%), the region where the PC copying exact ranges already led.
+- The CPU knows exactly what it wrote. Tracking unknown writes, as an emulator must, is not part of this mode.
+- The M1's best region, near-full touch or untracked writes, is therefore not measured with rounds in flight.
+
+[M1 side](work/findings_0412_1540.md), [PC side](work/findings_0412_1640.md), [design](work/PLAN_inflight.md)
+
 ## 3. Read data in place or copy it first?
 
 <p align="center"><img src="figures/gpureads.svg" width="900"></p>

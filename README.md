@@ -39,6 +39,12 @@ The frame benchmark runs on CUDA and Metal; an emulator on Windows runs on D3D12
 
 **More:** [results in plain words](docs/summary.md) - the numbers behind every chart ([figures/data.md](docs/figures/data.md)) - the benchmark contract ([hmab-protocol.md](docs/hmab-protocol.md)) - predictions made before the PC was measured ([findings.md](docs/findings.md)) - the run-by-run reports ([docs/work/](docs/work/)).
 
+## 5. What if the CPU does not wait for every exchange?
+
+With several rounds in flight, as in DirectDough's emulator, the M1's fixed cost per exchange mostly disappears. With 1 MB exchanged 32 times per frame, the gap to the PC shrinks from 6.5x to 1.7x. With a large state both machines stop at their GPU or CPU time.
+
+Overlapping rounds also take away unified memory's "no copy": the CPU cannot write state the GPU is still working on, so the M1 stages its writes as well. This test covers small writes the CPU knows about, where the PC copying exact ranges leads 1.9-4.3x. Near-full touch and tracked writes are not measured in this mode. [Details](docs/summary.md#rounds-in-flight-the-cpu-stops-waiting-for-every-exchange)
+
 ## Where this comes from
 
 A developer recompiling console games for PC reported memory synchronization as a bottleneck. A console can share one memory pool between the CPU and GPU. On a discrete GPU, the emulator has to decide where the state lives and how to keep it coherent. The benchmark isolates those decisions in a synthetic workload. The developer later asked three questions about GPU reads, copy granularity and write tracking. [Results, sections 3-5](docs/summary.md) and [background conversation (Polish)](docs/wydajnosc-rekompilacji-gier.md).
