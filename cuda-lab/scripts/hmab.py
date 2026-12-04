@@ -381,7 +381,9 @@ def profile(flags, profiler='nsys', kernel=None):
     PROFILES.mkdir(exist_ok=True)
     base = PROFILES / f"profile-{time.strftime('%Y%m%d-%H%M%S')}"
     if profiler == 'nsys':
-        cmd = [tool, 'profile', '--trace=cuda,osrt', '--output', str(base), str(BIN), *flags]
+        # osrt (OS runtime calls) exists only on Linux; on Windows nsys rejects it.
+        trace = 'cuda' if os.name == 'nt' else 'cuda,osrt'
+        cmd = [tool, 'profile', f'--trace={trace}', '--output', str(base), str(BIN), *flags]
         out = base.with_name(base.name + '.nsys-rep')
     else:
         cmd = [tool, '--set', 'full', '--launch-count', '1', '--export', str(base)]
