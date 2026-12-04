@@ -23,6 +23,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(os.environ.get("HMAB_BIN", ROOT / "build" / ("hmab.exe" if os.name == "nt" else "hmab")))
 RESULTS = ROOT / "results"
+SOURCES = [ROOT / "src" / "main.cu", ROOT / "src" / "cpu_phase.cpp", ROOT / "src" / "cpu_phase.h",
+           ROOT.parent / "common" / "hmab_spec.h", ROOT.parent / "common" / "hmab_pool.h",
+           ROOT.parent / "common" / "hmab_ranges.h"]
 # make profile recordings: git-ignored, they can hold the host name, paths and environment
 PROFILES = ROOT / "profiles"
 
@@ -359,6 +362,9 @@ def metadata(path, preset, frames, warmup, wait='block'):
         'cpu_phase_sha256': digest(ROOT / 'src' / 'cpu_phase.cpp'),
         'cpu_phase_build': cpu_build,
         'spec_sha256': digest(ROOT.parent / 'common' / 'hmab_spec.h'),
+        # Every source hmab.exe is built from, by file name, as metal-lab's sources_sha256: the
+        # shared headers in common/ carry the same hash in both labs' JSON when they match.
+        'sources_sha256': {f.name: digest(f) for f in SOURCES},
         'timing': 'encode overlaps device execution; gpu_ms is CUDA event elapsed interval, including submission gaps',
     }
     with path.with_suffix('.json').open('w', newline='\n') as f:
