@@ -21,6 +21,7 @@ make                      # build/hmab + build/hmab.metallib
 make check                # invariant: every variant -> the same checksum
 make sweep PRESET=ab      # ab|rounds|state|recomp|dispatches|crossover|latency
 make sweep-all            # all presets in a row
+make usecase USECASE=scattered   # the shared-buffer path of that workload; cuda-lab runs the copy-per-range path
 make help                 # all program flags
 make run ARGS="--variant uma --state-mb 64 --rounds 8"
 make run ARGS="--variant dual --upload pages --track mprotect --state-mb 32 --dirty 0.1875 --span 8192"

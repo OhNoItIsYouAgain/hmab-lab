@@ -89,6 +89,7 @@ Two labs implement one workload contract ([common/hmab_spec.h](common/hmab_spec.
 make check                            # every variant ends in the same state
 make sweep PRESET=crossover           # one measurement grid -> <lab>/results/*.csv + .json
 make sweep PRESET=crossover WAIT=spin # the same with a spinning CPU wait
+make usecase USECASE=scattered        # one shared buffer on the M1; one copy per dirty range on the 3090
 make figures                          # redraw docs/figures from the newest results
 make profile ARGS="..."               # one run under Instruments / Nsight -> <lab>/profiles/ (git-ignored)
 make help                             # all program flags

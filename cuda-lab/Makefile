@@ -12,9 +12,11 @@ KERNEL ?=
 STEP ?= all
 # Host compiler of the CPU phase (Windows): clang = hmab.exe (main), msvc = hmab-msvc.exe (reference)
 CPU_BUILD ?= clang
+# Named workload: scattered (one copy per dirty range on this machine). See ../docs/hmab-protocol.md.
+USECASE ?= scattered
 PRESETS := ab rounds state recomp dispatches crossover latency blockfill tracking gpureads gather inflight inflight-wide
 
-.PHONY: all run check sweep sweep-all diag profile help clean
+.PHONY: all run check sweep sweep-all diag profile help clean usecase
 
 ifeq ($(OS),Windows_NT)
 # Windows: build.ps1 loads the MSVC x64 environment (vcvars) and drives CMake/NMake.
@@ -31,6 +33,8 @@ check:
 # make sweep PRESET=crossover [WAIT=spin] [CPU_BUILD=msvc] [FRAMES=60 WARMUP=10]
 sweep:
 	$(PS) -Action sweep -Preset $(PRESET) -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT) -CpuBuild $(CPU_BUILD)
+usecase:
+	$(PS) -Action usecase -Usecase $(USECASE) -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT) -CpuBuild $(CPU_BUILD)
 sweep-all:
 	$(PS) -Action sweep-all -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT) -CpuBuild $(CPU_BUILD)
 # Diagnosis (CPU phase, memory kinds, zero-copy bandwidth, CPU access to ReBAR VRAM): make diag [STEP=cpu]
@@ -63,6 +67,8 @@ check: all
 	$(PY) scripts/hmab.py check
 sweep: all
 	$(PY) scripts/hmab.py sweep $(PRESET) --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT)
+usecase: all
+	$(PY) scripts/hmab.py usecase $(USECASE) --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT)
 sweep-all: all
 	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT) || exit 1; done
 diag:

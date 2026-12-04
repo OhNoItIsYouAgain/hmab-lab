@@ -106,3 +106,13 @@ Every sweep takes `WAIT=block|spin` (default `block`) and `FRAMES` / `WARMUP` (d
 | `gather` | exact ranges by one gather kernel vs one copy command per range (`--upload gather` vs `spans`), on the `blockfill` grid (download full) and the `crossover` grid (64 KiB spans) |
 
 vulkan-lab has all presets except `inflight` and `inflight-wide`, plus `rebar`. `--upload gather` is not in the grids that run every policy (`ab`, `recomp`), so their rows stay as before; `make check` includes it in the checksum invariant.
+
+## Use cases (`make usecase USECASE=...`)
+
+A use case is one workload, not a grid. The flags are the same in metal-lab and cuda-lab; each of those labs runs the path its memory model forces. `FRAMES`, `WARMUP` and `WAIT` work as for a sweep. The CSV is `results/usecase-<name>[-wait-spin][-cpu-msvc]-<stamp>.csv` with the usual JSON. `make figures` does not read these files. The definitions live in [tools/usecases.py](../tools/usecases.py). vulkan-lab has no `usecase` target: its `spans` upload is one command with many regions, so it does not pay one API call per range ([findings_0412_2105.md](work/findings_0412_2105.md)).
+
+| Name | Workload | metal-lab | cuda-lab |
+|---|---|---|---|
+| `scattered` | 32 MB, 256-byte writes, dirty 0.9, 4 rounds, 64 KiB page, readback 0. The discrete path also downloads the whole state. Same row as `blockfill` at span 256, dirty 0.9 | `uma`: one shared buffer, no copy | `dual` with `--upload spans --download full`: one copy command per dirty range |
+
+`scattered` is the row where a shared buffer stays near the cost of the CPU's own writes (38.1 ms on the M1, `metal-lab/results/blockfill-20261203-235928.csv`) and a discrete GPU that copies each range does not (287 ms, then 259 ms, on the RTX 3090; the calls still dominate, [findings_0412_1620.md](work/findings_0412_1620.md)). Preset `gather` batches those ranges into one kernel. That is a different question: on it the 3090 is faster than the M1. A use case does not run gather.

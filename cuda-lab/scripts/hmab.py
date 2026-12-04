@@ -4,6 +4,8 @@
   hmab.py check            checksum invariant across all variants and copy policies
   hmab.py sweep PRESET     run a preset grid, write results/<preset>[-wait-spin][-cpu-msvc]-<stamp>.csv,
                            print a table (HMAB_BIN selects the binary; -cpu-msvc for build/hmab-msvc.exe)
+  hmab.py usecase NAME     one named workload on this machine's memory path;
+                           results/usecase-<name>[-wait-spin][-cpu-msvc]-<stamp>.csv
 """
 import argparse
 import datetime
@@ -21,6 +23,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT.parent / "tools"))
+import usecases  # noqa: E402
 BIN = Path(os.environ.get("HMAB_BIN", ROOT / "build" / ("hmab.exe" if os.name == "nt" else "hmab")))
 RESULTS = ROOT / "results"
 SOURCES = [ROOT / "src" / "main.cu", ROOT / "src" / "cpu_phase.cpp", ROOT / "src" / "cpu_phase.h",
@@ -338,6 +342,17 @@ def sweep(preset, frames=60, warmup=10, wait='block'):
     print(f"\nwritten {path.relative_to(ROOT)}")
 
 
+def usecase(name, frames=60, warmup=10, wait='block'):
+    # Reference build with the MSVC CPU phase (make usecase CPU_BUILD=msvc) gets its own file.
+    extra = '-cpu-msvc' if BIN.stem.endswith('-msvc') else ''
+    path = usecases.execute(
+        name, 'cuda', frames, warmup, wait, RESULTS, run,
+        lambda csv_path: metadata(csv_path, f'usecase-{name}', frames, warmup, wait),
+        extra_tag=extra,
+    )
+    print(f"\nwritten {path.relative_to(ROOT)}")
+
+
 def metadata(path, preset, frames, warmup, wait='block'):
     def command(args):
         if not shutil.which(args[0]):
@@ -419,6 +434,11 @@ if __name__ == '__main__':
     sweep_parser.add_argument('--frames', type=int, default=60)
     sweep_parser.add_argument('--warmup', type=int, default=10)
     sweep_parser.add_argument('--wait', choices=['block', 'spin'], default='block')
+    usecase_parser = commands.add_parser('usecase')
+    usecase_parser.add_argument('name', choices=list(usecases.USECASES))
+    usecase_parser.add_argument('--frames', type=int, default=60)
+    usecase_parser.add_argument('--warmup', type=int, default=10)
+    usecase_parser.add_argument('--wait', choices=['block', 'spin'], default='block')
     profile_parser = commands.add_parser('profile')
     profile_parser.add_argument('--args', default='', help='hmab flags, one string')
     profile_parser.add_argument('--profiler', choices=['nsys', 'ncu'], default='nsys')
@@ -433,4 +453,7 @@ if __name__ == '__main__':
     else:
         if args.frames < 1 or args.warmup < 0:
             parser.error('frames >= 1 and warmup >= 0 required')
-        sweep(args.preset, args.frames, args.warmup, args.wait)
+        if args.command == 'usecase':
+            usecase(args.name, args.frames, args.warmup, args.wait)
+        else:
+            sweep(args.preset, args.frames, args.warmup, args.wait)

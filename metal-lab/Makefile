@@ -15,13 +15,15 @@ FRAMES   ?= 60
 WARMUP   ?= 10
 # CPU wait for the GPU in sweeps: block | spin
 WAIT     ?= block
+# Named workload: scattered (UMA path on this machine). See ../docs/hmab-protocol.md.
+USECASE  ?= scattered
 # diag step: all | cpu | phase
 STEP     ?= all
 CPU_BENCH := $(BUILD)/diag/cpu_bench
 CPU_BENCH_SRC := ../cuda-lab/diag/cpu_bench.cpp
 CPU_PHASE := $(BUILD)/diag/cpu_phase
 
-.PHONY: all run check sweep sweep-all diag profile help clean
+.PHONY: all run check sweep sweep-all diag profile help clean usecase
 
 all: $(BIN) $(METALLIB)
 
@@ -45,6 +47,10 @@ check: all
 # make sweep PRESET=ab|rounds|state|recomp|dispatches|crossover|latency|blockfill|tracking|gpureads|gather|inflight|inflight-wide [WAIT=spin] [FRAMES=60 WARMUP=10]
 sweep: all
 	$(PY) scripts/hmab.py sweep $(PRESET) --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT)
+
+# make usecase USECASE=scattered [WAIT=spin] [FRAMES=60 WARMUP=10]
+usecase: all
+	$(PY) scripts/hmab.py usecase $(USECASE) --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT)
 
 sweep-all: all
 	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT) || exit 1; done

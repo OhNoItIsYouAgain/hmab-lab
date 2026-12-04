@@ -6,6 +6,8 @@ STEP   ?= all
 WAIT   ?= block
 FRAMES ?= 60
 WARMUP ?= 10
+# One named workload, each lab on its own memory path. See docs/hmab-protocol.md.
+USECASE ?= scattered
 # cuda-lab on Windows: clang = hmab.exe (main), msvc = hmab-msvc.exe (reference CPU phase)
 CPU_BUILD ?= clang
 SECRET_PATTERNS := tools/secret-patterns.txt
@@ -16,12 +18,16 @@ else
 PY ?= python3
 endif
 
-.PHONY: all build run check sweep sweep-all diag profile help clean secrets secrets-all figures tally decide
+.PHONY: all build run check sweep sweep-all diag profile help clean secrets secrets-all figures tally decide usecase
 
 all: build
 
 build run check sweep sweep-all diag profile help clean:
 	$(MAKE) -C $(LAB) $(subst build,all,$@) ARGS='$(ARGS)' PRESET=$(PRESET) STEP=$(STEP) WAIT=$(WAIT) FRAMES=$(FRAMES) WARMUP=$(WARMUP) CPU_BUILD=$(CPU_BUILD) $(if $(PROFILER),PROFILER=$(PROFILER)) $(if $(KERNEL),KERNEL=$(KERNEL))
+
+# make usecase USECASE=scattered [LAB=cuda-lab] [FRAMES=60 WARMUP=10] [WAIT=spin]
+usecase:
+	$(MAKE) -C $(LAB) usecase USECASE=$(USECASE) WAIT=$(WAIT) FRAMES=$(FRAMES) WARMUP=$(WARMUP) CPU_BUILD=$(CPU_BUILD)
 
 # Run before every commit: lines added in staged changes must not match a secret pattern.
 # Git is called on its own first: if it fails (not a repository, or Windows "dubious

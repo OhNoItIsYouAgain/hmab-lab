@@ -48,6 +48,7 @@ From PowerShell in this directory:
 .\build.ps1 -Action sweep -Preset crossover
 .\build.ps1 -Action sweep -Preset latency
 .\build.ps1 -Action sweep-all
+.\build.ps1 -Action usecase -Usecase scattered   # one cudaMemcpyAsync per dirty range; metal-lab runs the shared buffer
 
 # Short exploratory sweep (defaults are 60 measured + 10 warmup frames).
 .\build.ps1 -Action sweep -Preset rounds -Frames 10 -Warmup 3

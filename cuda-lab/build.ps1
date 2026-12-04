@@ -1,9 +1,11 @@
 param(
     # Mirrors the Makefile targets; 'build' is kept as an alias of 'all'.
-    [ValidateSet('all','build','check','sweep','sweep-all','run','help','diag','profile','clean')]
+    [ValidateSet('all','build','check','sweep','sweep-all','run','help','diag','profile','clean','usecase')]
     [string]$Action = 'all',
     [ValidateSet('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads','gather','inflight','inflight-wide')]
     [string]$Preset = 'ab',
+    # hmab.py rejects an unknown name. Keep the default in sync with tools/usecases.py.
+    [string]$Usecase = 'scattered',
     [string[]]$RunArgs = @(),
     [int]$Frames = 60,
     [int]$Warmup = 10,
@@ -60,6 +62,7 @@ $env:HMAB_BIN = $binary
 switch ($Action) {
     'check' { & python $driver check }
     'sweep' { & python $driver sweep $Preset --frames $Frames --warmup $Warmup --wait $Wait }
+    'usecase' { & python $driver usecase $Usecase --frames $Frames --warmup $Warmup --wait $Wait }
     'sweep-all' {
         # Same list as PRESETS in cuda-lab/Makefile; keep the two in sync.
         foreach ($p in @('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads','gather','inflight','inflight-wide')) {

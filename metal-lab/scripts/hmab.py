@@ -8,6 +8,9 @@
   hmab.py profile --args "FLAGS"
                            record one run under Instruments (Metal System Trace) to
                            profiles/profile-<stamp>.trace with its .json metadata (git-ignored)
+  hmab.py usecase NAME [--frames N] [--warmup N] [--wait block|spin]
+                           one named workload on this machine's memory path;
+                           results/usecase-<name>[-wait-spin]-<stamp>.csv
 """
 import argparse
 import csv
@@ -19,6 +22,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import meta  # noqa: E402
+
+sys.path.insert(0, str(meta.REPO / "tools"))
+import usecases  # noqa: E402
 
 ROOT = meta.ROOT
 BIN = ROOT / "build" / "hmab"
@@ -237,6 +243,17 @@ def sweep(preset, frames=60, warmup=10, wait="block"):
     print(f"\nwritten {path.relative_to(ROOT)}")
 
 
+def usecase(name, frames=60, warmup=10, wait="block"):
+    pw = meta.power()
+    print(f"  power: {pw}", flush=True)
+    path = usecases.execute(
+        name, "metal", frames, warmup, wait, RESULTS, run,
+        lambda csv_path: meta.write(csv_path, f"usecase-{name}", pw, [BIN, METALLIB], SOURCES,
+                                    frames=frames, warmup=warmup, wait=wait, usecase=name),
+    )
+    print(f"\nwritten {path.relative_to(ROOT)}")
+
+
 PROFILE_TEMPLATE = "Metal System Trace"
 
 
@@ -265,6 +282,11 @@ if __name__ == "__main__":
     sweep_parser.add_argument("--frames", type=int, default=60)
     sweep_parser.add_argument("--warmup", type=int, default=10)
     sweep_parser.add_argument("--wait", choices=["block", "spin"], default="block")
+    usecase_parser = commands.add_parser("usecase")
+    usecase_parser.add_argument("name", choices=list(usecases.USECASES))
+    usecase_parser.add_argument("--frames", type=int, default=60)
+    usecase_parser.add_argument("--warmup", type=int, default=10)
+    usecase_parser.add_argument("--wait", choices=["block", "spin"], default="block")
     profile_parser = commands.add_parser("profile")
     profile_parser.add_argument("--args", default="", help="hmab flags, one string")
     args = parser.parse_args()
@@ -277,4 +299,7 @@ if __name__ == "__main__":
     else:
         if args.frames < 1 or args.warmup < 0:
             parser.error("frames >= 1 and warmup >= 0 required")
-        sweep(args.preset, args.frames, args.warmup, args.wait)
+        if args.command == "usecase":
+            usecase(args.name, args.frames, args.warmup, args.wait)
+        else:
+            sweep(args.preset, args.frames, args.warmup, args.wait)
