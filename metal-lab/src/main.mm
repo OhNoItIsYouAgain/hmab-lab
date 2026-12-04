@@ -888,6 +888,9 @@ int main(int argc, char** argv) {
                        m.up_bytes / n / kMB, m.down_bytes / n / kMB, m.copy_cmds / n, m.faults / n);
             printf("checksum %016llx\n", (unsigned long long)sum);
         }
+        // Push the result out before teardown: with stdout on a pipe it would otherwise sit in the
+        // C runtime buffer until exit (as in cuda-lab, findings_0412_1805).
+        fflush(stdout);
     }
     return 0;
 }

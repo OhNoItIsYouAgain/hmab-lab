@@ -57,7 +57,10 @@ def run(args):
     out = subprocess.run([str(BIN), "--csv", "--csv-header", *args], capture_output=True, text=True)
     if out.returncode != 0:
         sys.exit(f"hmab {' '.join(args)} failed:\n{out.stderr}")
-    return next(csv.DictReader(io.StringIO(out.stdout)))
+    rows = list(csv.DictReader(io.StringIO(out.stdout)))
+    if len(rows) != 1:
+        sys.exit(f"invalid CSV from hmab {' '.join(args)} (exit {out.returncode}): stdout {out.stdout!r}, stderr {out.stderr!r}")
+    return rows[0]
 
 
 def check():
