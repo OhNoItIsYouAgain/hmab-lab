@@ -1,5 +1,9 @@
 // CPU half of the HMAB contract, moved from main.cu (see cpu_phase.h).
 #include "cpu_phase.h"
+
+#include <memory>
+
+#include "hmab_pool.h"
 #include "hmab_spec.h"
 
 static_assert(sizeof(Particle) == HMAB_PARTICLE_BYTES, "particle layout must match the spec");
@@ -12,7 +16,8 @@ void hmab_cpu_init(Particle* st, uint32_t n) {
         }
 }
 
-void hmab_cpu_mutate(Particle* st, const CpuShape& sh, uint32_t f, uint32_t r, uint32_t* slots) {
+// Spans of (f, r) whose slot lies in [lo, hi); slots[i] is written for those spans only.
+static void mutate_range(Particle* st, const CpuShape& sh, uint32_t f, uint32_t r, uint32_t* slots, uint32_t lo, uint32_t hi) {
     // Spawn seed once per round (step 1a, common/hmab_spec.h); bit-identical to hmab_spawn.
     uint32_t seed[8];
     for (uint32_t k = 0; k < 8; ++k) seed[k] = hmab_spawn_seed(f, r, k);
@@ -22,6 +27,7 @@ void hmab_cpu_mutate(Particle* st, const CpuShape& sh, uint32_t f, uint32_t r, u
     const uint32_t spans = sh.spans, nslots = sh.slots, span_particles = sh.span_particles;
     for (uint32_t i = 0; i < spans; ++i) {
         uint32_t slot = hmab_slot(f, r, i, nslots);
+        if (slot < lo || slot >= hi) continue;
         slots[i] = slot;
         uint32_t p0 = slot * span_particles;
         for (uint32_t j = 0; j < span_particles; ++j) {
@@ -32,6 +38,22 @@ void hmab_cpu_mutate(Particle* st, const CpuShape& sh, uint32_t f, uint32_t r, u
             }
         }
     }
+}
+
+// One pool per process, created on first use with the requested thread count.
+static HmabPool& pool_of(uint32_t threads) {
+    static std::unique_ptr<HmabPool> pool;
+    if (!pool || pool->size() != threads) pool.reset(new HmabPool(threads));
+    return *pool;
+}
+
+void hmab_cpu_mutate(Particle* st, const CpuShape& sh, uint32_t f, uint32_t r, uint32_t* slots, uint32_t threads) {
+    HmabPool& pool = pool_of(threads ? threads : 1);
+    pool.run([&](unsigned t) {
+        uint32_t lo, hi;
+        hmab_part_range(t, pool.size(), sh.slots, sh.align_slots, &lo, &hi);
+        mutate_range(st, sh, f, r, slots, lo, hi);
+    });
 }
 
 uint32_t hmab_cpu_count(const Particle* st, uint32_t n) {

@@ -14,7 +14,7 @@ State: `N` particles of 32 B (`float4 pos`, `float4 vel`), split into slots of `
 
 A frame is `--rounds` rounds. One round:
 
-1. **CPU mutate** - the CPU overwrites `round(dirty * slots)` slots chosen by `hmab_slot(frame, round, i)` with `hmab_spawn` values (write without read; duplicate slots write equal values). CPU code computes the eight per-round seeds once with `hmab_spawn_seed(frame, round, c)` and writes `hmab_spawn_from_seed(p, seed[c], c)`, which is bit-identical to `hmab_spawn` but does not depend on the compiler hoisting the seed out of the particle loop (MSVC does not; `docs/work/findings_0312_2315.md`, `findings_0312_2325.md`). GPU kernels may keep calling `hmab_spawn`.
+1. **CPU mutate** - the CPU overwrites `round(dirty * slots)` slots chosen by `hmab_slot(frame, round, i)` with `hmab_spawn` values (write without read; duplicate slots write equal values). CPU code computes the eight per-round seeds once with `hmab_spawn_seed(frame, round, c)` and writes `hmab_spawn_from_seed(p, seed[c], c)`, which is bit-identical to `hmab_spawn` but does not depend on the compiler hoisting the seed out of the particle loop (MSVC does not; `docs/work/findings_0312_2315.md`, `findings_0312_2325.md`). GPU kernels may keep calling `hmab_spawn`. With `--threads N` (default 1) the spans are written by N CPU threads: thread `t` writes only the spans whose slot lies in its own range (`hmab_part_range` in `common/hmab_pool.h`), and range edges fall on `--page` boundaries (`hmab_align_slots`), so no memory and no tracking page is written by two threads. The state, the slot list and the write-fault count are identical for every N; only timing changes. `--threads` applies to the mutate step; the readback count stays on one thread.
 2. **CPU readback** - the CPU counts particles with `pos.x > 0` in the prefix `[0, readback * N)`. The result (an integer) is the decision for the GPU.
 3. **GPU integrate** - each particle takes `--work` steps: `v = fma(cen - p, DT, v) * DAMP; p = fma(v, DT, p)`, where `cen = hmab_center(count)`. Split into `--dispatches` dispatches.
 4. **Fence** - the CPU waits for the GPU before the next round (a real dependency in both directions). `--wait block` (default) sleeps in the API's blocking wait (`waitUntilCompleted`, `cudaStreamSynchronize` with blocking sync); `--wait spin` polls the completion status in a loop (`MTLCommandBuffer.status`, `cudaStreamQuery`), like a game render thread spinning on its fence. The wait mode never changes the state, only timing: a blocking wait lets the CPU idle and the next CPU phase start slower (`docs/work/findings_0312_2340.md`).
@@ -35,7 +35,7 @@ Copy policies for `dual` (metal B and nvidia C):
 
 - `--upload full` - the whole state host->GPU every round (what the emulator does: "copy 32 MB").
 - `--upload spans` - only the written slots, sorted and merged into contiguous ranges; one copy command per range.
-- `--upload pages` - `--page`-sized pages containing writes; `--track soft` derives them from the slot list, `--track mprotect` catches write faults like a recompiler (pages protected `PROT_READ`, a SIGBUS/SIGSEGV handler marks the page and lifts the protection, after the round protection goes back on the dirty pages).
+- `--upload pages` - `--page`-sized pages containing writes; `--track soft` derives them from the slot list, `--track mprotect` catches write faults like a recompiler (pages protected `PROT_READ`, a SIGBUS/SIGSEGV handler marks the page and lifts the protection, after the round protection goes back on the dirty pages). `--track writewatch` (cuda-lab on Windows only) allocates the host copy with `MEM_WRITE_WATCH`, calls `ResetWriteWatch` right before the CPU writes of a round (so DMA from the previous GPU phase is not reported) and `GetWriteWatch` after them; it takes no faults and finds the same pages as `mprotect`. macOS has no equivalent; metal-lab keeps `soft` and `mprotect`.
 - `--download full|readback` - the whole state or only the readback prefix from GPU to host.
 
 Coherence rule: `full` and `pages` also copy bytes the CPU did not write, so they require `--download full`. The program rejects other combinations with exit code 2.
@@ -51,7 +51,7 @@ Bit equality across labs is not required: Metal compiles with fast-math by defau
 One row per run (`--csv`, header with `--csv-header`):
 
 ```
-chip,variant,upload,download,track,wait,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,
+chip,variant,upload,download,track,wait,threads,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,
 frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum
 ```
 
@@ -65,7 +65,7 @@ Times in ms, averaged per frame (except the frame time median and p95):
 
 `retained` in sweep tables = variant E frame time / variant frame time for the same workload. It compares architectures of different power: how much each loses to CPU-GPU cooperation relative to its own baseline.
 
-`wait` (added 2026-12-03) is part of the join key; CSV files written before it have no `wait` column and were all measured with `block`.
+`wait` (added 2026-12-03) and `threads` (added 2026-12-04) are part of the join key; CSV files written before them have no such column and were measured with `block` and 1 thread.
 
 ## Presets (`make sweep PRESET=...`)
 
@@ -80,3 +80,5 @@ Every sweep takes `WAIT=block|spin` (default `block`) and `FRAMES` / `WARMUP` (d
 | `dispatches` | the cost of command count alone at the same work |
 | `crossover` | dirty x readback grid with 64 KB spans: where UMA beats two memories on bandwidth |
 | `latency` | little data, 32 rounds: the fixed cost of one CPU<->GPU round trip |
+| `blockfill` | DirectDough's question 2: fill of a 64 KiB block at which copying the whole block beats exact ranges |
+| `tracking` | DirectDough's question 3: soft / mprotect / writewatch page tracking with 1, 2, 4, 8 CPU writer threads |

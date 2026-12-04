@@ -1,5 +1,6 @@
 // HMAB NVIDIA implementation. Workload values come exclusively from hmab_spec.h.
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -23,6 +24,7 @@
 #include <unistd.h>
 #endif
 
+#include "hmab_pool.h"  // hmab_align_slots: thread ranges on tracking page boundaries
 #include "hmab_spec.h"
 #include "cpu_phase.h"  // Particle and the CPU half of the contract (separate host compiler)
 static_assert(sizeof(Particle) == HMAB_PARTICLE_BYTES, "particle layout must match the spec");
@@ -30,13 +32,13 @@ static_assert(sizeof(Particle) == HMAB_PARTICLE_BYTES, "particle layout must mat
 enum class Variant { Dual, ZeroCopy, Gpu };
 enum class Upload { Full, Spans, Pages };
 enum class Download { Full, Readback };
-enum class Track { Soft, Mprotect };
+enum class Track { Soft, Mprotect, Writewatch };
 enum class Wait { Block, Spin };
 
 static const char* kVariantNames[] = {"dual", "zerocopy", "gpu"};
 static const char* kUploadNames[] = {"full", "spans", "pages"};
 static const char* kDownloadNames[] = {"full", "readback"};
-static const char* kTrackNames[] = {"soft", "mprotect"};
+static const char* kTrackNames[] = {"soft", "mprotect", "writewatch"};
 static const char* kWaitNames[] = {"block", "spin"};
 
 static constexpr size_t kMB = 1024 * 1024;
@@ -55,6 +57,7 @@ struct Config {
     double readback = 1.0;
     size_t page = 16384;
     int dispatches = 1;
+    int threads = 1;
     int frames = 60;
     int warmup = 10;
     bool csv = false;
@@ -70,6 +73,7 @@ struct Shape {
     size_t bytes;
     uint32_t spans;     // spans written per round
     uint32_t readback;  // readback prefix in particles
+    uint32_t align_slots;  // thread slot ranges start on tracking page boundaries
 };
 
 struct FrameStats {
@@ -136,12 +140,15 @@ static void usage() {
         "  --readback F             fraction of state the CPU reads back per round, 0..1 (default 1)\n"
         "  --dispatches N           GPU dispatches the integration is split into (default 1)\n"
         "  --frames N --warmup N    measured and warmup frames (default 60, 10)\n"
+        "  --threads N              CPU threads writing the spans, each its own page-aligned\n"
+        "                           slot range; the state does not depend on N (default 1)\n"
         "  --wait block|spin        CPU wait for the GPU: blocking stream sync, or poll\n"
         "                           cudaStreamQuery like a game render thread (default block)\n"
         "dual only:\n"
         "  --upload full|spans|pages   host->GPU copy policy (default full)\n"
         "  --download full|readback    GPU->host copy policy (default full)\n"
-        "  --track soft|mprotect       dirty page detection (Windows: VirtualProtect) (default soft)\n"
+        "  --track soft|mprotect|writewatch  dirty page detection: from the slot list, write faults\n"
+        "                              (Windows: VirtualProtect), or GetWriteWatch (Windows only) (default soft)\n"
         "  --page BYTES                tracking page, multiple of the OS page (default 16384)\n"
         "output:\n"
         "  --csv [--csv-header]     one CSV row instead of the human summary\n"
@@ -178,6 +185,7 @@ static Config parse_args(int argc, char** argv) {
         else if (a == "--readback") c.readback = number(val());
         else if (a == "--page") c.page = byte_size(val());
         else if (a == "--dispatches") c.dispatches = integer(val());
+        else if (a == "--threads") c.threads = integer(val());
         else if (a == "--frames") c.frames = integer(val());
         else if (a == "--warmup") c.warmup = integer(val());
         else if (a == "--csv") c.csv = true;
@@ -192,13 +200,17 @@ static Config parse_args(int argc, char** argv) {
     if (!std::isfinite(c.dirty) || c.dirty < 0 || c.dirty > 1) die("--dirty must be in 0..1");
     if (!std::isfinite(c.readback) || c.readback < 0 || c.readback > 1) die("--readback must be in 0..1");
     if (c.rounds < 1 || c.frames < 1 || c.warmup < 0 || c.work < 0 || c.dispatches < 1) die("rounds, frames, dispatches >= 1; warmup, work >= 0");
+    if (c.threads < 1 || c.threads > 64) die("--threads must be in 1..64");
     if (c.page < os_page || c.page % os_page) die("--page must be a multiple of the OS page (%zu)", os_page);
     if (c.variant == Variant::Dual) {
         // A full or page-granular upload copies bytes the CPU did not write; they
         // are current on the host only if the whole state came back from the GPU.
         if (c.upload != Upload::Spans && c.download != Download::Full)
             die("--upload %s needs --download full (otherwise stale host bytes overwrite GPU results)", kUploadNames[(int)c.upload]);
-        if (c.track == Track::Mprotect && c.upload != Upload::Pages) die("--track mprotect needs --upload pages");
+        if (c.track != Track::Soft && c.upload != Upload::Pages) die("--track %s needs --upload pages", kTrackNames[(int)c.track]);
+#ifndef _WIN32
+        if (c.track == Track::Writewatch) die("--track writewatch is Windows-only (GetWriteWatch)");
+#endif
     }
     if (c.warmup > INT_MAX - c.frames) die("warmup + frames exceeds INT_MAX");
     return c;
@@ -215,6 +227,7 @@ static Shape make_shape(const Config& c) {
     if (c.page > SIZE_MAX - s.bytes) die("--page would overflow the allocation size");
     s.spans = (uint32_t)llround(c.dirty * s.slots);
     s.readback = (uint32_t)llround(c.readback * s.particles);
+    s.align_slots = hmab_align_slots(c.span, c.page);
     if ((uint32_t)c.dispatches > s.particles) die("--dispatches exceeds particle count");
     return s;
 }
@@ -223,10 +236,10 @@ static Shape make_shape(const Config& c) {
 
 static void cpu_init(Particle* st, uint32_t n) { hmab_cpu_init(st, n); }
 
-static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, std::vector<uint32_t>& slots) {
+static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, std::vector<uint32_t>& slots, int threads) {
     slots.resize(sh.spans);
-    CpuShape cs{sh.span_particles, sh.slots, sh.spans};
-    hmab_cpu_mutate(st, cs, f, r, slots.data());
+    CpuShape cs{sh.span_particles, sh.slots, sh.spans, sh.align_slots};
+    hmab_cpu_mutate(st, cs, f, r, slots.data(), (uint32_t)threads);
 }
 
 static uint32_t cpu_count(const Particle* st, uint32_t n) { return hmab_cpu_count(st, n); }
@@ -247,7 +260,7 @@ struct FaultTracker {
     uint8_t* base = nullptr;
     size_t length = 0, page = 0;
     uint8_t* dirty = nullptr;
-    uint64_t faults = 0;
+    std::atomic<uint64_t> faults{0};  // faults of every CPU writer thread (--threads)
 #ifdef _WIN32
     void* handler = nullptr;
 #else
@@ -424,6 +437,9 @@ struct Run {
     std::vector<Range> ranges;
     std::vector<uint8_t> page_bits;
     FaultTracker tracker;
+#ifdef _WIN32
+    std::vector<void*> watched;  // GetWriteWatch output, one entry per OS page
+#endif
 
     Run(const Config& cfg, const Shape& shape, Gpu& gpu) : c(cfg), sh(shape), g(gpu) {}
     ~Run() {
@@ -442,10 +458,11 @@ struct Run {
     void setup() {
         page_bits.assign((sh.bytes + c.page - 1) / c.page, 0);
         host_len = page_bits.size() * c.page;
-        if (c.variant == Variant::Dual && c.track == Track::Mprotect) {
+        if (c.variant == Variant::Dual && c.track != Track::Soft) {
             // Own a whole reservation so protection never covers CUDA allocator metadata.
 #ifdef _WIN32
-            host = (Particle*)VirtualAlloc(nullptr, host_len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            DWORD kind = MEM_COMMIT | MEM_RESERVE | (c.track == Track::Writewatch ? MEM_WRITE_WATCH : 0);
+            host = (Particle*)VirtualAlloc(nullptr, host_len, kind, PAGE_READWRITE);
             if (!host) die("VirtualAlloc failed (%lu)", GetLastError());
 #else
             host = (Particle*)mmap(nullptr, host_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -470,7 +487,10 @@ struct Run {
             CUDA(cudaMalloc((void**)&counters, (size_t)c.rounds * sizeof(uint32_t)));
             CUDA(cudaFreeHost(host)); host = nullptr;
         }
-        if (registered) {
+#ifdef _WIN32
+        if (registered && c.track == Track::Writewatch) watched.resize(host_len / os_page_size());
+#endif
+        if (registered && c.track == Track::Mprotect) {
             tracker.base = (uint8_t*)host; tracker.length = host_len;
             tracker.page = c.page; tracker.dirty = page_bits.data();
             install_tracker(tracker); tracking = true;
@@ -498,6 +518,17 @@ struct Run {
                 i = j;
             }
         } else {
+#ifdef _WIN32
+            if (c.track == Track::Writewatch) {
+                // CPU writes since the ResetWriteWatch before this round's mutate.
+                ULONG_PTR count = watched.size();
+                ULONG granularity = 0;
+                if (GetWriteWatch(0, host, host_len, watched.data(), &count, &granularity) != 0)
+                    die("GetWriteWatch failed (%lu)", GetLastError());
+                for (ULONG_PTR i = 0; i < count; ++i)
+                    page_bits[((uint8_t*)watched[i] - (uint8_t*)host) / c.page] = 1;
+            }
+#endif
             if (c.track == Track::Soft) {
                 for (uint32_t slot : slots) {
                     size_t lo = (size_t)slot * c.span, hi = lo + c.span - 1;
@@ -522,8 +553,17 @@ struct Run {
         if (c.variant == Variant::Gpu) { gpu_frame(f, s); return; }
         for (int r = 0; r < c.rounds; ++r) {
             uint64_t faults0 = tracker.faults;
+#ifdef _WIN32
+            if (!watched.empty()) {
+                // Reset right before the CPU writes, so DMA into the pinned pages during the
+                // previous GPU phase is never reported as a CPU write.
+                auto tw = Clock::now();
+                if (ResetWriteWatch(host, host_len) != 0) die("ResetWriteWatch failed");
+                s.track_ms += ms_since(tw);
+            }
+#endif
             auto t = Clock::now();
-            cpu_mutate(host, sh, f, (uint32_t)r, slots);
+            cpu_mutate(host, sh, f, (uint32_t)r, slots, c.threads);
             uint32_t count = cpu_count(host, sh.readback);
             s.cpu_ms += ms_since(t);
             s.faults += (double)(tracker.faults - faults0);
@@ -577,7 +617,7 @@ static void verify(const Config& c, const Shape& sh, const std::vector<Particle>
     std::vector<uint32_t> slots;
     cpu_init(state.data(), sh.particles);
     for (int f = 0; f < c.warmup + c.frames; ++f) for (int r = 0; r < c.rounds; ++r) {
-        cpu_mutate(state.data(), sh, (uint32_t)f, (uint32_t)r, slots);
+        cpu_mutate(state.data(), sh, (uint32_t)f, (uint32_t)r, slots, 1);
         uint32_t count = cpu_count(state.data(), sh.readback);
         for (auto& q : state) for (int step = 0; step < c.work; ++step) for (uint32_t k = 0; k < 3; ++k) {
             q.vel[k] = std::fma(hmab_center(count, k) - q.pos[k], HMAB_DT, q.vel[k]) * HMAB_DAMP;
@@ -632,18 +672,18 @@ int main(int argc, char** argv) {
     const char* track = dual && c.upload == Upload::Pages ? kTrackNames[(int)c.track] : "-";
     if (c.csv) {
         if (c.csv_header)
-            printf("chip,variant,upload,download,track,wait,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
+            printf("chip,variant,upload,download,track,wait,threads,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
                    "frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum\n");
-        printf("%s,%s,%s,%s,%s,%s,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
-               g.prop.name, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], (double)sh.bytes / kMB, c.rounds, c.work,
+        printf("%s,%s,%s,%s,%s,%s,%d,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
+               g.prop.name, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, (double)sh.bytes / kMB, c.rounds, c.work,
                c.dirty, c.span, c.readback, c.page, c.dispatches, c.frames, med, p95, 1000.0 / med, m.cpu_ms / n,
                m.track_ms / n, m.encode_ms / n, m.wait_ms / n, m.gpu_ms / n, m.up_bytes / n / kMB, m.down_bytes / n / kMB,
                m.copy_cmds / n, m.faults / n, (unsigned long long)sum);
     } else {
         int runtime = 0, driver = 0;
         CUDA(cudaRuntimeGetVersion(&runtime)); CUDA(cudaDriverGetVersion(&driver));
-        printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s wait=%s\n",
-               g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait]);
+        printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s wait=%s threads=%d\n",
+               g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads);
         printf("cpu phase build: %s\n", hmab_cpu_build());
         printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
                (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);
