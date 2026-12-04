@@ -5,7 +5,11 @@
 //
 // rebar info       key=value lines: device, driver, Vulkan versions, memory types and heaps,
 //                  and whether the CPU-visible VRAM type is allowed for an exportable buffer
-//                  (the reason CUDA cannot import it on Windows 10)
+//                  (on driver 610.88 it was not, so CUDA could not import it; 621.47 allows it)
+// rebar import     CSV test,call,result,detail: the Vulkan -> CUDA chain variant F needs, one
+//                  row per call, for the CPU-visible VRAM type and a DEVICE_LOCAL control:
+//                  export, Win32 handle, cudaImportExternalMemory, mapped buffer, bytes checked
+//                  both ways over 64 MiB, kernel and CPU read rates (see import_type below)
 // rebar bw         one row per test:
 //   write    sequential 16-byte stores over the buffer, split over T threads
 //   read     sequential 16-byte loads (XOR-reduced)
@@ -666,10 +670,224 @@ static void blockfill(Vk& vk) {
     CUDA(cudaFreeHost(pinned));
 }
 
+// ---- import: the whole Vulkan -> CUDA chain for variant F (step 3d-F path (a)) ---------
+// One row per call (test,call,result,detail); a failed call is a result. For each memory
+// type tried: an exportable buffer (OPAQUE_WIN32), dedicated allocation with export,
+// vkGetMemoryWin32HandleKHR, cudaImportExternalMemory, cudaExternalMemoryGetMappedBuffer, then
+// the bytes both ways over the whole 64 MiB (CPU writes through the Vulkan mapping, a kernel
+// checks; a kernel writes, the CPU reads it all back), where the memory is (cudaMemGetInfo
+// drop, kernel read rate through the imported pointer, CPU read rate of the mapping).
+static const size_t kImportBytes = 64 * kMB;
+static void irow(const char* test, const char* call, const std::string& result, const std::string& detail = "") {
+    printf("%s,\"%s\",%s,\"%s\"\n", test, call, result.c_str(), detail.c_str());
+    fflush(stdout);
+}
+static std::string cu_text(cudaError_t e) { return e == cudaSuccess ? "ok" : std::string(cudaGetErrorName(e)); }
+static std::string vk_text(VkResult r) { return r == VK_SUCCESS ? "ok" : "VkResult " + std::to_string((int)r); }
+static std::string fmt(const char* f, double v) { char b[64]; snprintf(b, sizeof b, f, v); return b; }
+static std::string hex(uint32_t v) { char b[16]; snprintf(b, sizeof b, "0x%x", v); return b; }
+
+__global__ void check_kernel(const uint32_t* p, size_t n, uint32_t seed, unsigned long long* bad) {
+    for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x)
+        if (p[i] != (seed ^ (uint32_t)i)) atomicAdd(bad, 1ull);
+}
+__global__ void fill_kernel(uint32_t* p, size_t n, uint32_t seed) {
+    for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x)
+        p[i] = seed ^ (uint32_t)i;
+}
+__global__ void read_kernel(const int4* p, size_t n, unsigned long long* sink) {
+    int x = 0;
+    for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x) {
+        int4 v = p[i];
+        x ^= v.x ^ v.y ^ v.z ^ v.w;
+    }
+    if (x == 0x7fffffff) atomicAdd(sink, 1ull);  // keeps the loads
+}
+// Kernel read rate of kImportBytes through d: best of 5, CUDA events.
+static std::string gpu_read_rate(const void* d) {
+    unsigned long long* sink = nullptr;
+    CUDA(cudaMalloc(&sink, sizeof *sink));
+    cudaEvent_t a, b;
+    CUDA(cudaEventCreate(&a)); CUDA(cudaEventCreate(&b));
+    float best = 1e9f;
+    for (int i = 0; i < 5; ++i) {
+        cudaEventRecord(a);
+        read_kernel<<<1024, 256>>>((const int4*)d, kImportBytes / 16, sink);
+        cudaEventRecord(b);
+        cudaEventSynchronize(b);
+        float ms = 0;
+        cudaEventElapsedTime(&ms, a, b);
+        best = std::min(best, ms);
+    }
+    cudaError_t e = cudaGetLastError();
+    cudaEventDestroy(a); cudaEventDestroy(b);
+    cudaFree(sink);
+    return e != cudaSuccess ? cu_text(e) : fmt("%.1f GB/s", kImportBytes / (best / 1e3) / 1e9);
+}
+
+static void import_type(Vk& vk, const char* test, uint32_t type, bool dedicated) {
+    auto& v = vk;
+    const VkExternalMemoryHandleTypeFlagBits ht = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+    irow(test, "memory_type", "ok", std::to_string(type) + ", flags " + hex(v.mp.memoryTypes[type].propertyFlags) +
+         ", heap " + std::to_string(v.mp.memoryTypes[type].heapIndex));
+    VkExternalMemoryBufferCreateInfo ebi{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+    ebi.handleTypes = ht;
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ebi};
+    bci.size = kImportBytes;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkResult r = v.dp<PFN_vkCreateBuffer>("vkCreateBuffer")(v.dev, &bci, nullptr, &buf);
+    irow(test, "vkCreateBuffer(external OPAQUE_WIN32)", vk_text(r), "64 MiB");
+    if (r != VK_SUCCESS) return;
+    VkMemoryRequirements req{};
+    v.dp<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(v.dev, buf, &req);
+    bool allowed = (req.memoryTypeBits >> type) & 1;
+    irow(test, "memoryTypeBits", allowed ? "ok" : "excluded", hex(req.memoryTypeBits) + " (type " + std::to_string(type) + ")");
+    auto destroy_buf = [&] { v.dp<PFN_vkDestroyBuffer>("vkDestroyBuffer")(v.dev, buf, nullptr); };
+    if (!allowed) { destroy_buf(); return; }
+    size_t free0 = 0, free1 = 0, total = 0;
+    CUDA(cudaMemGetInfo(&free0, &total));
+    VkMemoryDedicatedAllocateInfo dai{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+    dai.buffer = buf;
+    VkExportMemoryAllocateInfo exi{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, dedicated ? &dai : nullptr};
+    exi.handleTypes = ht;
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &exi};
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = type;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    r = v.dp<PFN_vkAllocateMemory>("vkAllocateMemory")(v.dev, &mai, nullptr, &mem);
+    CUDA(cudaMemGetInfo(&free1, &total));
+    irow(test, dedicated ? "vkAllocateMemory(dedicated, export OPAQUE_WIN32)" : "vkAllocateMemory(export OPAQUE_WIN32)", vk_text(r),
+         fmt("%.0f MiB", (double)req.size / kMB) + "; CUDA free device memory " +
+         fmt("%+.0f MiB", ((double)free1 - (double)free0) / kMB));
+    if (r != VK_SUCCESS) { destroy_buf(); return; }
+    auto free_mem = [&] { v.dp<PFN_vkFreeMemory>("vkFreeMemory")(v.dev, mem, nullptr); destroy_buf(); };
+    r = v.dp<PFN_vkBindBufferMemory>("vkBindBufferMemory")(v.dev, buf, mem, 0);
+    irow(test, "vkBindBufferMemory", vk_text(r));
+    void* host = nullptr;
+    bool host_visible = v.mp.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    if (host_visible) {
+        r = v.dp<PFN_vkMapMemory>("vkMapMemory")(v.dev, mem, 0, VK_WHOLE_SIZE, 0, &host);
+        irow(test, "vkMapMemory", vk_text(r));
+        if (r != VK_SUCCESS) host = nullptr;
+    }
+    VkMemoryGetWin32HandleInfoKHR hi{VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR};
+    hi.memory = mem;
+    hi.handleType = ht;
+    HANDLE h = nullptr;
+    auto get_handle = v.dp<PFN_vkGetMemoryWin32HandleKHR>("vkGetMemoryWin32HandleKHR");
+    r = get_handle ? get_handle(v.dev, &hi, &h) : VK_ERROR_EXTENSION_NOT_PRESENT;
+    irow(test, "vkGetMemoryWin32HandleKHR", vk_text(r));
+    if (r != VK_SUCCESS || !h) { free_mem(); return; }
+    cudaExternalMemoryHandleDesc d{};
+    d.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+    d.handle.win32.handle = h;
+    d.size = req.size;
+    d.flags = dedicated ? cudaExternalMemoryDedicated : 0;
+    cudaExternalMemory_t ext = nullptr;
+    cudaError_t e = cudaImportExternalMemory(&ext, &d);
+    irow(test, dedicated ? "cudaImportExternalMemory(OpaqueWin32, dedicated)" : "cudaImportExternalMemory(OpaqueWin32)", cu_text(e), fmt("size %.0f MiB", (double)req.size / kMB));
+    CloseHandle(h);  // CUDA does not take ownership of Win32 handles
+    if (e != cudaSuccess) { cudaGetLastError(); free_mem(); return; }
+    cudaExternalMemoryBufferDesc bd{};
+    bd.size = kImportBytes;
+    void* dptr = nullptr;
+    e = cudaExternalMemoryGetMappedBuffer(&dptr, ext, &bd);
+    irow(test, "cudaExternalMemoryGetMappedBuffer", cu_text(e));
+    if (e == cudaSuccess) {
+        size_t n = kImportBytes / 4;
+        unsigned long long* bad = nullptr;
+        CUDA(cudaMallocManaged(&bad, sizeof *bad));
+        if (host) {
+            // CPU writes through the Vulkan mapping, the kernel checks every word.
+            uint32_t* p = (uint32_t*)host;
+            for (size_t i = 0; i < n; ++i) p[i] = 0x1234u ^ (uint32_t)i;
+            _mm_sfence();
+            *bad = 0;
+            check_kernel<<<256, 256>>>((const uint32_t*)dptr, n, 0x1234u, bad);
+            e = cudaDeviceSynchronize();
+            irow(test, "cpu_write_gpu_read", e != cudaSuccess ? cu_text(e) : *bad == 0 ? "ok" : "mismatch",
+                 std::to_string(*bad) + " of " + std::to_string(n) + " words differ");
+            // The kernel writes another pattern, the CPU reads every word back (16-byte loads).
+            fill_kernel<<<256, 256>>>((uint32_t*)dptr, n, 0xBEEFu);
+            e = cudaDeviceSynchronize();
+            size_t diff = 0;
+            auto t0 = Clock::now();
+            for (size_t i = 0; i < n && e == cudaSuccess; i += 4) {
+                __m128i w = _mm_load_si128((const __m128i*)(p + i));
+                alignas(16) uint32_t q[4];
+                _mm_store_si128((__m128i*)q, w);
+                for (int k = 0; k < 4; ++k) diff += q[k] != (0xBEEFu ^ (uint32_t)(i + k));
+            }
+            double s = ms_since(t0) / 1e3;
+            irow(test, "gpu_write_cpu_read", e != cudaSuccess ? cu_text(e) : diff == 0 ? "ok" : "mismatch",
+                 std::to_string(diff) + " of " + std::to_string(n) + " words differ");
+            irow(test, "cpu_read_rate", "ok", fmt("%.3f GB/s", kImportBytes / s / 1e9) + " (the 64 MiB check above, 16-byte loads)");
+        } else {
+            *bad = 0;  // before any launch: no CPU access to managed memory while a kernel runs (Windows)
+            fill_kernel<<<256, 256>>>((uint32_t*)dptr, n, 0xBEEFu);
+            check_kernel<<<256, 256>>>((const uint32_t*)dptr, n, 0xBEEFu, bad);
+            e = cudaDeviceSynchronize();
+            irow(test, "gpu_write_gpu_read", e != cudaSuccess ? cu_text(e) : *bad == 0 ? "ok" : "mismatch",
+                 std::to_string(*bad) + " of " + std::to_string(n) + " words differ (not host-visible)");
+        }
+        irow(test, "gpu_read_rate", "ok", gpu_read_rate(dptr) + " (kernel reads 64 MiB through the imported pointer)");
+        cudaFree(bad);
+        cudaFree(dptr);
+    }
+    cudaDestroyExternalMemory(ext);
+    cudaGetLastError();
+    free_mem();  // also unmaps
+}
+
+static void import_chain(Vk& vk) {
+    printf("test,call,result,detail\n");
+    irow("setup", "vulkan_driver_version", "ok", std::to_string(vk.props.driverVersion >> 22) + "." +
+         fmt("%02.0f", (double)((vk.props.driverVersion >> 14) & 0xff)));
+    irow("setup", "VK_KHR_external_memory_win32", vk.external_win32 ? "ok" : "not supported");
+    if (!vk.external_win32) return;
+    // References: the same kernel on cudaMalloc VRAM and on zero-copy pinned RAM.
+    void* vram = nullptr;
+    CUDA(cudaMalloc(&vram, kImportBytes));
+    irow("reference", "gpu_read_rate", "ok", gpu_read_rate(vram) + " (cudaMalloc VRAM)");
+    CUDA(cudaFree(vram));
+    void* pinned = nullptr;
+    CUDA(cudaHostAlloc(&pinned, kImportBytes, cudaHostAllocMapped));
+    void* pd = nullptr;
+    CUDA(cudaHostGetDevicePointer(&pd, pinned, 0));
+    irow("reference", "gpu_read_rate", "ok", gpu_read_rate(pd) + " (pinned RAM, zero-copy)");
+    CUDA(cudaFreeHost(pinned));
+    // Variant F: the CPU-visible VRAM type. Control: the largest DEVICE_LOCAL-only type, the
+    // memory every Vulkan-CUDA interop sample exports.
+    // Placement reference: a plain (not exportable) allocation of the CPU-visible VRAM type, as
+    // rebar bw and blockfill use it.
+    {
+        size_t f0 = 0, f1 = 0, t = 0;
+        CUDA(cudaMemGetInfo(&f0, &t));
+        Bar plain(vk, kImportBytes);
+        CUDA(cudaMemGetInfo(&f1, &t));
+        irow("bar-plain", "vkAllocateMemory", "ok", "type " + std::to_string(vk.bar_type) + ", 64 MiB, not exportable; CUDA free device memory " +
+             fmt("%+.0f MiB", ((double)f1 - (double)f0) / kMB));
+        write16(plain.ptr, 4 * kMB);
+        auto t0 = Clock::now();
+        g_sink = read16(plain.ptr, 4 * kMB);
+        irow("bar-plain", "cpu_read_rate", "ok", fmt("%.3f GB/s", 4.0 * kMB / (ms_since(t0) / 1e3) / 1e9) + " (4 MiB, 16-byte loads)");
+    }
+    import_type(vk, "bar", vk.bar_type, true);
+    import_type(vk, "bar-nodedicated", vk.bar_type, false);
+    uint32_t local = UINT32_MAX;
+    for (uint32_t i = 0; i < vk.mp.memoryTypeCount; ++i)
+        if (vk.mp.memoryTypes[i].propertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT &&
+            (local == UINT32_MAX || vk.heap_of(i) > vk.heap_of(local)))
+            local = i;
+    if (local != UINT32_MAX) import_type(vk, "vram-control", local, true);
+}
+
 int main(int argc, char** argv) {
     std::string mode = argc > 1 ? argv[1] : "";
     bool header = argc > 2 && !strcmp(argv[2], "--header");
-    if (mode != "info" && mode != "bw" && mode != "blockfill") die("usage: rebar info | bw [--header] | blockfill [--header]");
+    if (mode != "info" && mode != "bw" && mode != "blockfill" && mode != "import")
+        die("usage: rebar info | import | bw [--header] | blockfill [--header]");
     CUDA(cudaSetDevice(0));
     cudaDeviceProp prop{};
     CUDA(cudaGetDeviceProperties(&prop, 0));
@@ -677,6 +895,8 @@ int main(int argc, char** argv) {
     fprintf(stderr, "rebar: %s, Vulkan memory type %u, CPU-visible VRAM heap %.0f MiB\n", prop.name, vk.bar_type, vk.bar_heap_mib);
     if (mode == "info") {
         info(vk, prop);
+    } else if (mode == "import") {
+        import_chain(vk);
     } else if (mode == "bw") {
         if (header) printf("test,mem,workload,threads,mb,ms_med,gbps\n");
         bw(vk);
