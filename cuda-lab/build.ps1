@@ -2,7 +2,7 @@ param(
     # Mirrors the Makefile targets; 'build' is kept as an alias of 'all'.
     [ValidateSet('all','build','check','sweep','sweep-all','run','help','diag','profile','clean')]
     [string]$Action = 'all',
-    [ValidateSet('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads','gather','inflight')]
+    [ValidateSet('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads','gather','inflight','inflight-wide')]
     [string]$Preset = 'ab',
     [string[]]$RunArgs = @(),
     [int]$Frames = 60,

@@ -9,7 +9,7 @@ PY      := python3
 BIN      := $(BUILD)/hmab
 METALLIB := $(BUILD)/hmab.metallib
 PRESET   ?= ab
-PRESETS  := ab rounds state recomp dispatches crossover latency blockfill tracking gpureads gather inflight
+PRESETS  := ab rounds state recomp dispatches crossover latency blockfill tracking gpureads gather inflight inflight-wide
 ARGS     ?=
 FRAMES   ?= 60
 WARMUP   ?= 10
@@ -42,7 +42,7 @@ $(BUILD):
 check: all
 	$(PY) scripts/hmab.py check
 
-# make sweep PRESET=ab|rounds|state|recomp|dispatches|crossover|latency|blockfill|tracking|gpureads|gather|inflight [WAIT=spin] [FRAMES=60 WARMUP=10]
+# make sweep PRESET=ab|rounds|state|recomp|dispatches|crossover|latency|blockfill|tracking|gpureads|gather|inflight|inflight-wide [WAIT=spin] [FRAMES=60 WARMUP=10]
 sweep: all
 	$(PY) scripts/hmab.py sweep $(PRESET) --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT)
 

@@ -181,6 +181,11 @@ PRESETS = {
                  for k in INFLIGHT_N for n, v in INFLIGHT_VARIANTS.items()]
                 + [(n, ["--state-mb", "1", "--rounds", "32", "--dirty", "0.05", "--readback", "0.05", "--inflight", k] + v)
                    for k in INFLIGHT_N for n, v in INFLIGHT_VARIANTS.items()],
+    # 3e-wide (a): rounds in flight where the M1 led in synchronous mode, the high-touch crossover
+    # rows (findings_0412_1640, 3e-wide). Same variants as "inflight".
+    "inflight-wide": [(n, ["--state-mb", "32", "--rounds", "8", "--span", "65536", "--dirty", d, "--readback", rb, "--inflight", k] + v)
+                      for d in ["0.2", "0.5"] for rb in ["0.5", "1.0"]
+                      for k in ["0", "2", "4", "16"] for n, v in INFLIGHT_VARIANTS.items()],
     "gpureads": [(name, GPUREADS_COMMON + ["--state-mb", mb, "--gpu-reads", n] + VARIANTS[name])
                  for mb, n in GPUREADS_GRID for name in ["A uma", "B dual spans", "E gpu"]],
 }

@@ -96,6 +96,7 @@ Every sweep takes `WAIT=block|spin` (default `block`) and `FRAMES` / `WARMUP` (d
 | `tracking` | DirectDough's question 3: soft / mprotect / writewatch page tracking with 1, 2, 4, 8 CPU writer threads |
 | `gpureads` | DirectDough's question 1: data the CPU rewrites every frame, read by the GPU 1-32 times per frame, 1-64 MB: zero-copy vs copy-to-VRAM |
 | `inflight` | rounds in flight, N = 0, 1, 2, 4, 8, 16: 32 MB / 8 rounds (spans 64 KiB and 4 KiB, dirty 0.05 and 0.2, readback 0.05 and 0.25) and 1 MB / 32 rounds; A or C/D variants with gather, and E |
+| `inflight-wide` | rounds in flight on the high-touch `crossover` rows, where the M1 led in synchronous mode: 32 MB / 8 rounds / 64 KiB spans, dirty 0.2 and 0.5, readback 0.5 and 1.0, N = 0, 2, 4, 16; variants as `inflight` |
 | `gather` | exact ranges by one gather kernel vs one copy command per range (`--upload gather` vs `spans`), on the `blockfill` grid (download full) and the `crossover` grid (64 KiB spans) |
 
 `--upload gather` is not in the grids that run every policy (`ab`, `recomp`), so their rows stay as before; `make check` includes it in the checksum invariant.
