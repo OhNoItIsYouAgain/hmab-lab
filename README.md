@@ -18,13 +18,24 @@ Each panel shows the same 12 combinations of CPU writes and readback, with eight
 
 <p align="center"><img src="docs/figures/gpureads.svg" width="900"></p>
 
-In `gpureads` the CPU writes once per frame with no readback. At 4 MB and above, copying changes to VRAM already beats PC zero-copy at one GPU read. More reads reuse that copy. On the M1 a private copy starts paying off at roughly 4-8 reads. Transfer size matters too: in `blockfill`, a single copy of a 64 KiB block can beat thousands of bytes spread across many small CUDA or Metal copy calls. Moved by one gather kernel per round, or as regions of one Vulkan copy, a range costs under 0.1 us, and exact ranges win or tie up to large fills. With Resizable BAR the PC's CPU can also skip the copy and write straight into VRAM: in the same grid that beat every copy path in 31 of 36 cases, but VRAM writes do not get faster with more threads and CPU reads from VRAM are unusable ([details](docs/summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram)). [GPU reads and copy granularity](docs/summary.md#3-read-data-in-place-or-copy-it-first)
+In `gpureads` the CPU writes once per frame with no readback. At 4 MB and above, copying changes to VRAM already beats PC zero-copy at one GPU read. More reads reuse that copy. On the M1 a private copy starts paying off at roughly 4-8 reads. Transfer size matters too: in `blockfill`, a single copy of a 64 KiB block can beat thousands of bytes spread across many small CUDA or Metal copy calls - but that depends on how the copies are issued (section 4). [GPU reads and copy granularity](docs/summary.md#3-read-data-in-place-or-copy-it-first)
 
 ## 3. How much does write tracking cost?
 
 <p align="center"><img src="docs/figures/tracking.svg" width="900"></p>
 
 In the tracking test, catching write faults costs microseconds per page. Frame time falls until 2-4 writer threads and rises again at eight on both machines. On Windows, the fastest tested tracking method was `GetWriteWatch`, from 9.1 ms per frame with one writer to 2.3 ms with eight.
+
+## 4. What changes with Vulkan or D3D12?
+
+The frame benchmark runs on CUDA and Metal; an emulator on Windows runs on D3D12 or Vulkan. The PC side was therefore also probed with Vulkan and D3D12 diagnostics, on Windows 10 with official drivers only.
+
+- **Copy calls, not bytes, made small copies expensive.** One `cudaMemcpyAsync` or Metal blit per range costs ~1-2 us. A range costs ~0.06 us as a region of one Vulkan copy and 0.02-0.06 us when one gather kernel per round moves all ranges (CUDA or Metal). With cheap ranges, copying exactly what changed wins or ties against whole 64 KiB blocks up to large fills; what remains is building the list of ranges.
+- **With Resizable BAR the CPU can skip the copy** and write straight into VRAM: ~11 GB/s from one thread, no faster with more. On the `blockfill` grid that beat every copy path tried in 30 of 36 cases and in all 18 with one writer thread; it lost when four threads rewrote a third of the state or more in 4 KiB spans. CPU reads from VRAM run below 0.1 GB/s, so it only suits data the CPU writes and does not read back.
+- **Only the graphics APIs reach that memory.** Vulkan and D3D12 (through NVIDIA's NVAPI) give the CPU a pointer into VRAM on Windows 10. CUDA cannot use it: the Vulkan driver does not export that memory, and D3D12 does not share CPU-visible heaps, on Windows 11 either.
+- **Open:** the cost of one D3D12 `CopyBufferRegion`, which decides the copy-granularity answer for a D3D12 emulator, is not measured. A Vulkan lab running the full workload is deferred until that number is known.
+
+[Copy costs and ReBAR in plain words](docs/summary.md#4-copy-coarsely) - [Vulkan diagnostic](docs/work/findings_0412_1100.md) - [why CUDA cannot reach CPU-visible VRAM](docs/work/findings_0412_1335.md)
 
 **More:** [results in plain words](docs/summary.md) - the numbers behind every chart ([figures/data.md](docs/figures/data.md)) - the benchmark contract ([hmab-protocol.md](docs/hmab-protocol.md)) - predictions made before the PC was measured ([findings.md](docs/findings.md)) - the run-by-run reports ([docs/work/](docs/work/)).
 
