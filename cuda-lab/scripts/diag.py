@@ -60,25 +60,44 @@ def cpu_binaries():
     return {n: OUT / f'cpu_bench-{n}{EXE}' for n in names if (OUT / f'cpu_bench-{n}{EXE}').is_file()}
 
 
+def cpu_flags():
+    """name -> flag list from cpu-flags.txt, shared with CMakeLists.txt."""
+    flags = {}
+    for line in (ROOT / 'cpu-flags.txt').read_text(encoding='utf-8').splitlines():
+        line = line.split('#', 1)[0].strip()
+        if ':' in line:
+            name, value = line.split(':', 1)
+            flags[name.strip()] = value.split()
+    for name in ('clang-cl', 'clang-cl-isa', 'msvc'):
+        if name not in flags:
+            sys.exit(f'cpu-flags.txt: missing "{name}:" line')
+    return flags
+
+
 def build():
     OUT.mkdir(parents=True, exist_ok=True)
     src = ROOT / 'diag' / 'cpu_bench.cpp'
     inc = f'-I{COMMON}'
-    # Same host flags as the main binary (CMake Release: nvcc -Xcompiler -O2 -Ob2, /fp:precise).
-    nvcc_host = '-Xcompiler=/O2,/Ob2,/fp:precise,/EHsc'
+    flags = cpu_flags()
+    # Same host flags as the CPU phase of hmab-msvc.exe (cpu-flags.txt).
+    nvcc_host = '-Xcompiler=' + ','.join(flags['msvc'])
     sh(['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, nvcc_host, '-x', 'cu', src, '-o', OUT / f'cpu_bench-nvcc{EXE}'])
     sh(['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, nvcc_host, ROOT / 'diag' / 'zc.cu', '-o', OUT / f'zc{EXE}'])
     for name, extra in [('msvc', []), ('msvc-avx2', ['/arch:AVX2'])]:
-        sh(['cl', '/nologo', '/std:c++17', '/O2', '/Ob2', '/fp:precise', '/EHsc', *extra, inc, src,
+        sh(['cl', '/nologo', '/std:c++17', *flags['msvc'], *extra, inc, src,
             f'/Fe{OUT / f"cpu_bench-{name}{EXE}"}', f'/Fo{OUT}\\'])
     cc = clang_cl()
     if not cc:
         print('  clang-cl not found, skipping clang builds', flush=True)
         return
     # sse42: 128-bit vectors with a 32-bit integer multiply (pmulld), the x86 counterpart of
-    # the M1's NEON; plain SSE2 has no pmulld, AVX2 has 256-bit vectors.
-    for name, extra in [('clang-cl', []), ('clang-cl-sse42', ['-msse4.2']), ('clang-cl-avx2', ['/arch:AVX2'])]:
-        sh([cc, '/nologo', '/std:c++17', '/O2', '/fp:precise', '/EHsc', *extra, inc, src,
+    # the M1's NEON; plain SSE2 has no pmulld, AVX2 has 256-bit vectors. hmab.exe uses the
+    # clang-cl-isa line of cpu-flags.txt; it must be one of these variants.
+    isas = [('clang-cl', []), ('clang-cl-sse42', ['-msse4.2']), ('clang-cl-avx2', ['/arch:AVX2'])]
+    if flags['clang-cl-isa'] not in [extra for _, extra in isas]:
+        sys.exit(f'cpu-flags.txt: clang-cl-isa {flags["clang-cl-isa"]} has no make diag variant; add one here')
+    for name, extra in isas:
+        sh([cc, '/nologo', '/std:c++17', *flags['clang-cl'], *extra, inc, src,
             f'/Fe{OUT / f"cpu_bench-{name}{EXE}"}', f'/Fo{OUT}\\'])
 
 

@@ -24,11 +24,7 @@
 #endif
 
 #include "hmab_spec.h"
-
-struct alignas(16) Particle {
-    float pos[4];
-    float vel[4];
-};
+#include "cpu_phase.h"  // Particle and the CPU half of the contract (separate host compiler)
 static_assert(sizeof(Particle) == HMAB_PARTICLE_BYTES, "particle layout must match the spec");
 
 enum class Variant { Dual, ZeroCopy, Gpu };
@@ -150,6 +146,7 @@ static void usage() {
         "output:\n"
         "  --csv [--csv-header]     one CSV row instead of the human summary\n"
         "  --verify                compare final state with independent CPU integration (small runs)\n");
+    printf("cpu phase build: %s\n", hmab_cpu_build());
 }
 
 template <typename E, size_t N>
@@ -222,39 +219,17 @@ static Shape make_shape(const Config& c) {
     return s;
 }
 
-// ---- CPU half of the contract ---------------------------------------------
+// ---- CPU half of the contract: cpu_phase.cpp (own host compiler) ------------
 
-static void cpu_init(Particle* st, uint32_t n) {
-    for (uint32_t p = 0; p < n; ++p)
-        for (uint32_t k = 0; k < 4; ++k) {
-            st[p].pos[k] = hmab_spawn(p, HMAB_INIT_FRAME, 0, k);
-            st[p].vel[k] = hmab_spawn(p, HMAB_INIT_FRAME, 0, k + 4);
-        }
-}
+static void cpu_init(Particle* st, uint32_t n) { hmab_cpu_init(st, n); }
 
 static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, std::vector<uint32_t>& slots) {
-    uint32_t seed[8];
-    for (uint32_t k = 0; k < 8; ++k) seed[k] = hmab_spawn_seed(f, r, k);
     slots.resize(sh.spans);
-    for (uint32_t i = 0; i < sh.spans; ++i) {
-        uint32_t slot = hmab_slot(f, r, i, sh.slots);
-        slots[i] = slot;
-        uint32_t p0 = slot * sh.span_particles;
-        for (uint32_t j = 0; j < sh.span_particles; ++j) {
-            Particle& q = st[p0 + j];
-            for (uint32_t k = 0; k < 4; ++k) {
-                q.pos[k] = hmab_spawn_from_seed(p0 + j, seed[k], k);
-                q.vel[k] = hmab_spawn_from_seed(p0 + j, seed[k + 4], k + 4);
-            }
-        }
-    }
+    CpuShape cs{sh.span_particles, sh.slots, sh.spans};
+    hmab_cpu_mutate(st, cs, f, r, slots.data());
 }
 
-static uint32_t cpu_count(const Particle* st, uint32_t n) {
-    uint32_t c = 0;
-    for (uint32_t p = 0; p < n; ++p) c += st[p].pos[0] > 0.0f;
-    return c;
-}
+static uint32_t cpu_count(const Particle* st, uint32_t n) { return hmab_cpu_count(st, n); }
 
 static uint64_t fnv1a(const void* data, size_t len) {
     const uint8_t* b = (const uint8_t*)data;
@@ -669,6 +644,7 @@ int main(int argc, char** argv) {
         CUDA(cudaRuntimeGetVersion(&runtime)); CUDA(cudaDriverGetVersion(&driver));
         printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s wait=%s\n",
                g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait]);
+        printf("cpu phase build: %s\n", hmab_cpu_build());
         printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
                (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);
         printf("frame median %.3f ms  p95 %.3f ms  (%.1f fps, %d frames)\n", med, p95, 1000.0 / med, c.frames);

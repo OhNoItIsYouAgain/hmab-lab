@@ -19,8 +19,21 @@ and contiguous spans and allow downloading only the readback prefix.
 
 - An NVIDIA CUDA GPU; default build target is Ampere SM 8.6 (RTX 3090).
 - CUDA Toolkit, including `nvcc` (tested: 12.6.85).
-- Visual Studio 2022 C++ tools and Windows SDK (tested: MSVC 19.42, SDK 10.0.22000.0).
+- Visual Studio 2022 C++ tools and Windows SDK (tested: MSVC 19.42, SDK 10.0.22621.0).
+- The Visual Studio component "C++ Clang tools for Windows" (clang-cl, tested: 18.1.8).
 - CMake 3.24+ and Python 3.9+ (standard library only).
+
+The CPU half of the contract (`src/cpu_phase.cpp`) is a separate translation unit with its
+own host compiler. `build/hmab.exe` compiles it with clang-cl `-msse4.2` (128-bit vectors
+with a 32-bit integer multiply, the counterpart of the M1's NEON); everything else is built
+by nvcc with MSVC as host compiler, which is the only host compiler nvcc accepts on Windows.
+`build/hmab-msvc.exe` is the reference build with the CPU phase compiled by MSVC; it is
+bit-identical and about 2x slower on the CPU phase (MSVC does not vectorize it; step 1f
+report in `docs/work`). `make <target> LAB=cuda-lab CPU_BUILD=msvc` (or
+`build.ps1 -CpuBuild msvc`) runs `run`, `check`, `sweep` and `help` with the reference build;
+its sweeps are written as `<preset>[-wait-spin]-cpu-msvc-<stamp>.csv`. Every sweep JSON
+records `cpu_phase_build`. The CPU-phase compiler flags are in `cpu-flags.txt`, shared by
+CMake and `make diag`.
 
 From PowerShell in this directory:
 

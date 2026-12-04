@@ -1,0 +1,13 @@
+# Host-compiler flags of the CPU phase (src/cpu_phase.cpp), in one place for every build
+# that measures it:
+#   CMakeLists.txt    hmab.exe (clang-cl) and hmab-msvc.exe (cl)
+#   scripts/diag.py   make diag (diag/cpu_bench.cpp; its nvcc build uses the msvc line)
+# Change flags here only, so that make diag keeps measuring the code generation of hmab.exe.
+# Format: "name: flags", flags separated by spaces; '#' starts a comment.
+
+# clang-cl, without the instruction set
+clang-cl: /O2 /fp:precise /EHsc
+# Instruction set of hmab.exe (make diag also builds sse2 / sse4.2 / avx2 variants to compare)
+clang-cl-isa: -msse4.2
+# cl.exe: hmab-msvc.exe and the msvc / nvcc builds of make diag
+msvc: /O2 /Ob2 /fp:precise /EHsc

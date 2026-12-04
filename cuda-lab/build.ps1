@@ -10,7 +10,11 @@ param(
     [ValidateSet('block','spin')]
     [string]$Wait = 'block',
     [ValidateSet('all','build','cpu','mem','gpu','pattern','sched')]
-    [string]$Step = 'all'
+    [string]$Step = 'all',
+    # Host compiler of the CPU phase in the binary that run/check/sweep/help use:
+    # clang = build\hmab.exe (main), msvc = build\hmab-msvc.exe (reference). Both are always built.
+    [ValidateSet('clang','msvc')]
+    [string]$CpuBuild = 'clang'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -45,7 +49,7 @@ $build = Join-Path $PSScriptRoot 'build'
 if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
 & cmake --build $build --config Release
 if ($LASTEXITCODE -ne 0) { throw 'CUDA build failed' }
-$binary = Join-Path $build 'hmab.exe'
+$binary = Join-Path $build $(if ($CpuBuild -eq 'msvc') { 'hmab-msvc.exe' } else { 'hmab.exe' })
 $driver = Join-Path $PSScriptRoot 'scripts\hmab.py'
 $env:HMAB_BIN = $binary
 switch ($Action) {

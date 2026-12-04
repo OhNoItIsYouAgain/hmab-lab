@@ -17,6 +17,7 @@ Shared by every agent working in this repository (Codex reads this file; `CLAUDE
 - New automation starts as a Makefile target, not as a loose command in a README.
 - Where `make` is not available (plain Windows PowerShell), `cuda-lab/build.ps1 -Action <target>` mirrors the same target names. Keep the two in sync when adding or renaming a target.
 - Lab-specific extras are allowed next to the common names: `diag` runs the diagnostic tools (cuda-lab: `STEP=build|cpu|mem|gpu|pattern|sched|all`, tools in `cuda-lab/diag/`; metal-lab: `STEP=cpu|phase|all`, builds `cuda-lab/diag/cpu_bench.cpp` with Apple clang and `metal-lab/diag/cpu_phase.mm`).
+- cuda-lab on Windows builds two binaries that differ only in the host compiler of the CPU phase: `hmab.exe` (clang-cl, main) and `hmab-msvc.exe` (MSVC, reference). `CPU_BUILD=clang|msvc` (`build.ps1 -CpuBuild`) selects the one that `run`, `check`, `sweep`, `sweep-all` and `help` use; sweeps of the reference build are written as `<preset>[-wait-spin]-cpu-msvc-<stamp>.csv`. The CPU-phase compiler flags live only in `cuda-lab/cpu-flags.txt`, read by both `CMakeLists.txt` and `make diag`; change them there, never in one of the two.
 
 ## 3. The project runs on macOS and Windows
 
@@ -57,13 +58,13 @@ Measure on AC power with Low Power Mode off, and record the power source with ev
 | CUDA toolkit | 12.6 (nvcc V12.6.85) |
 | Visual Studio Build Tools | 2022 17.12.3, toolset 14.42.34433 |
 | MSVC | 19.42.34435, x64 |
-| clang-cl | 18.1.8 (VS component "C++ Clang tools for Windows", installed 2026-12-03; used by `make diag` only) |
+| clang-cl | 18.1.8 (VS component "C++ Clang tools for Windows", installed 2026-12-03); compiles the CPU phase of `hmab.exe` with `-msse4.2` since 2026-12-04, and `make diag` |
 | Windows SDK | 10.0.22621.0, selected by vcvars (installed with clang-cl on 2026-12-03 23:45). Results before that used 10.0.22000.0, which is still installed |
 | CMake / GNU Make / Python | 3.31.6 / 4.4.1 / 3.10.11 |
 | CPU | Intel Core i5-14500 (6 P-cores with HT + 8 E-cores, 20 threads) |
 | GPU | NVIDIA GeForce RTX 3090, 24 GB, PCIe 4.0 x16 (observed under load) |
 
-Windows 10 has no hybrid-aware scheduling (Thread Director support arrived in Windows 11); an E-core runs the HMAB CPU phase about 1.85x slower than a P-core (`cuda-lab/results/diag-cpu-*.csv`). Host code of `hmab.exe` is compiled by MSVC as nvcc's host compiler. On the CPU phase MSVC neither hoists the loop-invariant spawn hash nor vectorizes the loop; clang-cl on the same source and core is 4.3x faster (`docs/work/findings_0312_2315.md`, `docs/work/findings_0312_2350.md`). Check with `winver`, `nvidia-smi`, `nvcc --version`, `cl`, `clang-cl --version`, `powercfg /getactivescheme`, and `WindowsSDKVersion` inside the vcvars environment.
+Windows 10 has no hybrid-aware scheduling (Thread Director support arrived in Windows 11); an E-core runs the HMAB CPU phase about 1.85x slower than a P-core (`cuda-lab/results/diag-cpu-*.csv`). The CPU phase of `hmab.exe` (`cuda-lab/src/cpu_phase.cpp`) is compiled by clang-cl `-msse4.2`, the rest by nvcc with MSVC as host compiler; `hmab-msvc.exe` is the reference build with the CPU phase compiled by MSVC. Reason: on the CPU phase MSVC neither hoists the loop-invariant spawn hash nor vectorizes the loop, and clang-cl on the same source and core is 4.3x faster (`docs/work/findings_0312_2350.md`). PC sweep results whose JSON has no `cpu_phase_build` (all before 2026-12-04) used the MSVC CPU phase. Check with `winver`, `nvidia-smi`, `nvcc --version`, `cl`, `clang-cl --version`, `powercfg /getactivescheme`, and `WindowsSDKVersion` inside the vcvars environment.
 
 ## 5. Work log, handoff between machines, measurement method
 

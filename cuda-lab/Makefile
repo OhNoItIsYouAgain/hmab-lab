@@ -7,6 +7,8 @@ WARMUP ?= 10
 WAIT ?= block
 # diag step: all | build | cpu | mem | gpu | pattern | sched
 STEP ?= all
+# Host compiler of the CPU phase (Windows): clang = hmab.exe (main), msvc = hmab-msvc.exe (reference)
+CPU_BUILD ?= clang
 PRESETS := ab rounds state recomp dispatches crossover latency blockfill
 
 .PHONY: all run check sweep sweep-all diag help clean
@@ -14,36 +16,40 @@ PRESETS := ab rounds state recomp dispatches crossover latency blockfill
 ifeq ($(OS),Windows_NT)
 # Windows: build.ps1 loads the MSVC x64 environment (vcvars) and drives CMake/NMake.
 PS := powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
+EXE := $(if $(filter msvc,$(CPU_BUILD)),hmab-msvc.exe,hmab.exe)
 
 all:
 	$(PS) -Action all
-# make run ARGS="--variant dual --upload pages --track mprotect"
+# make run ARGS="--variant dual --upload pages --track mprotect" [CPU_BUILD=msvc]
 run: all
-	build/hmab.exe $(ARGS)
+	build/$(EXE) $(ARGS)
 check:
-	$(PS) -Action check
-# make sweep PRESET=crossover [WAIT=spin] [FRAMES=60 WARMUP=10]
+	$(PS) -Action check -CpuBuild $(CPU_BUILD)
+# make sweep PRESET=crossover [WAIT=spin] [CPU_BUILD=msvc] [FRAMES=60 WARMUP=10]
 sweep:
-	$(PS) -Action sweep -Preset $(PRESET) -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT)
+	$(PS) -Action sweep -Preset $(PRESET) -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT) -CpuBuild $(CPU_BUILD)
 sweep-all:
-	$(PS) -Action sweep-all -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT)
+	$(PS) -Action sweep-all -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT) -CpuBuild $(CPU_BUILD)
 # Step 0 diagnosis (CPU phase, memory kinds, zero-copy bandwidth): make diag [STEP=cpu]
 diag:
 	$(PS) -Action diag -Step $(STEP)
 help:
-	$(PS) -Action help
+	$(PS) -Action help -CpuBuild $(CPU_BUILD)
 clean:
 	$(PS) -Action clean
 
 else
+ifneq ($(CPU_BUILD),clang)
+$(error CPU_BUILD=$(CPU_BUILD): only the Windows build has a second CPU-phase compiler)
+endif
 NVCC ?= nvcc
 PY ?= python3
 BIN := build/hmab
 
 all: $(BIN)
-$(BIN): src/main.cu ../common/hmab_spec.h
+$(BIN): src/main.cu src/cpu_phase.cpp src/cpu_phase.h ../common/hmab_spec.h
 	mkdir -p build
-	$(NVCC) -std=c++17 -O2 --fmad=false -arch=sm_$(ARCH) -I../common $< -o $@
+	$(NVCC) -std=c++17 -O2 --fmad=false -arch=sm_$(ARCH) -I../common -Isrc src/main.cu src/cpu_phase.cpp -o $@
 run: all
 	$(BIN) $(ARGS)
 check: all

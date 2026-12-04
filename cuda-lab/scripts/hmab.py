@@ -2,7 +2,8 @@
 """HMAB cuda-lab driver (standard library only).
 
   hmab.py check            checksum invariant across all variants and copy policies
-  hmab.py sweep PRESET     run a preset grid, write results/<preset>-<stamp>.csv, print a table
+  hmab.py sweep PRESET     run a preset grid, write results/<preset>[-wait-spin][-cpu-msvc]-<stamp>.csv,
+                           print a table (HMAB_BIN selects the binary; -cpu-msvc for build/hmab-msvc.exe)
 """
 import argparse
 import datetime
@@ -73,6 +74,12 @@ def check():
     if len(set(seen.values())) != len(seen):
         print("FAIL different workloads produced the same state")
         failed = True
+    # How the CPU waits for the GPU must not change the state.
+    case = CHECK_CASES[0]
+    spin = {name: run(base + case + v + ["--wait", "spin"])["checksum"] for name, v in VARIANTS.items()}
+    ok = set(spin.values()) == {seen[" ".join(case)]}
+    failed |= not ok
+    print(f"{'OK  ' if ok else 'FAIL'} --wait spin, {' '.join(case)}: {sorted(set(spin.values()))}", flush=True)
     # Tail page, spans crossing logical tracking pages, empty/full readback,
     # duplicate spans and a dispatch partition that does not divide the state.
     extra = [
@@ -203,6 +210,9 @@ def sweep(preset, frames=60, warmup=10, wait='block'):
         sys.exit(f"unknown preset '{preset}', choose from: {', '.join(PRESETS)}")
     RESULTS.mkdir(exist_ok=True)
     tag = '' if wait == 'block' else f'-wait-{wait}'
+    # Reference build with the MSVC CPU phase (make sweep CPU_BUILD=msvc) gets its own files.
+    if BIN.stem.endswith('-msvc'):
+        tag += '-cpu-msvc'
     path = RESULTS / f"{preset}{tag}-{time.strftime('%Y%m%d-%H%M%S')}.csv"
     metadata(path, preset, frames, warmup, wait)
     rows = []
@@ -245,6 +255,10 @@ def metadata(path, preset, frames, warmup, wait='block'):
             pass
     def digest(p):
         return hashlib.sha256(p.read_bytes()).hexdigest()
+    # Host compiler of the CPU phase (cpu_phase.cpp), as reported by the binary itself.
+    help_text = subprocess.run([str(BIN), '--help'], capture_output=True, text=True).stdout
+    cpu_build = next((' '.join(line.split(':', 1)[1].split()) for line in help_text.splitlines()
+                      if line.startswith('cpu phase build:')), None)
     data = {
         'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'preset': preset, 'frames': frames, 'warmup': warmup, 'wait': wait,
@@ -254,6 +268,8 @@ def metadata(path, preset, frames, warmup, wait='block'):
         'cuda_toolkit': command(['nvcc', '--version']),
         'binary_sha256': digest(BIN),
         'source_sha256': digest(ROOT / 'src' / 'main.cu'),
+        'cpu_phase_sha256': digest(ROOT / 'src' / 'cpu_phase.cpp'),
+        'cpu_phase_build': cpu_build,
         'spec_sha256': digest(ROOT.parent / 'common' / 'hmab_spec.h'),
         'timing': 'encode overlaps device execution; gpu_ms is CUDA event elapsed interval, including submission gaps',
     }
