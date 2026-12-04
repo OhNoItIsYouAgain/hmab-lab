@@ -54,7 +54,7 @@ Measure on AC power with Low Power Mode off, and record the power source with ev
 |---|---|
 | Windows | 10 Pro 22H2 (build 19045.6466), WDDM |
 | Power plan | Balanced |
-| NVIDIA driver | 610.88 |
+| NVIDIA driver | 621.47 (Game Ready WHQL, Windows driver 32.0.16.2147; installed 2026-12-04 15:45, CUDA UMD 13.5). PC results before that used 610.88; the baselines compared in `docs/work/findings_0412_1600.md` |
 | CUDA toolkit | 12.6 (nvcc V12.6.85) |
 | Visual Studio Build Tools | 2022 17.12.3, toolset 14.42.34433 |
 | MSVC | 19.42.34435, x64 |
@@ -64,7 +64,7 @@ Measure on AC power with Low Power Mode off, and record the power source with ev
 | CPU | Intel Core i5-14500 (6 P-cores with HT + 8 E-cores, 20 threads) |
 | GPU | NVIDIA GeForce RTX 3090, 24 GB, PCIe 4.0 x16 (observed under load) |
 | Resizable BAR | on: BAR1 32768 MiB; Vulkan CPU-visible VRAM heap 24322 MiB (memory type 5). Checked 2026-12-04, step 3d |
-| Vulkan | loader 1.4.341 (installed with the driver); headers v1.4.341 vendored in `third_party/vulkan-headers` for `make diag STEP=rebar`. Optional: LunarG Vulkan SDK for the validation layer (`HMAB_VK_VALIDATION=1`) |
+| Vulkan | loader 1.4.357 (installed with driver 621.47; 1.4.341 with 610.88); headers v1.4.341 vendored in `third_party/vulkan-headers` for `make diag STEP=rebar`. Optional: LunarG Vulkan SDK for the validation layer (`HMAB_VK_VALIDATION=1`) |
 | NVAPI | SDK commit `51e5aae` (R620-Developer SDK, MIT) vendored in `third_party/nvapi` (headers + `amd64/nvapi64.lib`) for `make diag STEP=nvapi`; runtime `nvapi64.dll` from the driver |
 
 Windows 10 has no hybrid-aware scheduling (Thread Director support arrived in Windows 11); an E-core runs the HMAB CPU phase about 1.85x slower than a P-core (`cuda-lab/results/diag-cpu-*.csv`). The CPU phase of `hmab.exe` (`cuda-lab/src/cpu_phase.cpp`) is compiled by clang-cl `-msse4.2`, the rest by nvcc with MSVC as host compiler; `hmab-msvc.exe` is the reference build with the CPU phase compiled by MSVC. Reason: on the CPU phase MSVC neither hoists the loop-invariant spawn hash nor vectorizes the loop, and clang-cl on the same source and core is 4.3x faster (`docs/work/findings_0312_2350.md`). PC sweep results whose JSON has no `cpu_phase_build` (all before 2026-12-04) used the MSVC CPU phase. Check with `winver`, `nvidia-smi`, `nvcc --version`, `cl`, `clang-cl --version`, `powercfg /getactivescheme`, and `WindowsSDKVersion` inside the vcvars environment.

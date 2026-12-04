@@ -1,0 +1,43 @@
+test,call,result,detail
+setup,vulkan_driver_version,ok,621.47
+setup,VK_KHR_external_memory_win32,ok,
+reference,gpu_read_rate,ok,819.2 GB/s (cudaMalloc VRAM)
+reference,gpu_read_rate,ok,"25.5 GB/s (pinned RAM, zero-copy)"
+bar-plain,vkAllocateMemory,ok,"type 5, 64 MiB, not exportable; CUDA free device memory -64 MiB"
+bar-plain,cpu_read_rate,ok,"0.029 GB/s (4 MiB, 16-byte loads)"
+bar,memory_type,ok,"5, flags 0x7, heap 0"
+bar,vkCreateBuffer(external OPAQUE_WIN32),ok,64 MiB
+bar,memoryTypeBits,ok,0x3b (type 5)
+bar,"vkAllocateMemory(dedicated, export OPAQUE_WIN32)",ok,64 MiB; CUDA free device memory +0 MiB
+bar,vkBindBufferMemory,ok,
+bar,vkMapMemory,ok,
+bar,vkGetMemoryWin32HandleKHR,ok,
+bar,"cudaImportExternalMemory(OpaqueWin32, dedicated)",ok,size 64 MiB
+bar,cudaExternalMemoryGetMappedBuffer,ok,
+bar,cpu_write_gpu_read,ok,0 of 16777216 words differ
+bar,gpu_write_cpu_read,ok,0 of 16777216 words differ
+bar,cpu_read_rate,ok,"0.284 GB/s (the 64 MiB check above, 16-byte loads)"
+bar,gpu_read_rate,ok,25.5 GB/s (kernel reads 64 MiB through the imported pointer)
+bar-nodedicated,memory_type,ok,"5, flags 0x7, heap 0"
+bar-nodedicated,vkCreateBuffer(external OPAQUE_WIN32),ok,64 MiB
+bar-nodedicated,memoryTypeBits,ok,0x3b (type 5)
+bar-nodedicated,vkAllocateMemory(export OPAQUE_WIN32),ok,64 MiB; CUDA free device memory +0 MiB
+bar-nodedicated,vkBindBufferMemory,ok,
+bar-nodedicated,vkMapMemory,ok,
+bar-nodedicated,vkGetMemoryWin32HandleKHR,ok,
+bar-nodedicated,cudaImportExternalMemory(OpaqueWin32),ok,size 64 MiB
+bar-nodedicated,cudaExternalMemoryGetMappedBuffer,ok,
+bar-nodedicated,cpu_write_gpu_read,ok,0 of 16777216 words differ
+bar-nodedicated,gpu_write_cpu_read,ok,0 of 16777216 words differ
+bar-nodedicated,cpu_read_rate,ok,"0.283 GB/s (the 64 MiB check above, 16-byte loads)"
+bar-nodedicated,gpu_read_rate,ok,25.5 GB/s (kernel reads 64 MiB through the imported pointer)
+vram-control,memory_type,ok,"1, flags 0x1, heap 0"
+vram-control,vkCreateBuffer(external OPAQUE_WIN32),ok,64 MiB
+vram-control,memoryTypeBits,ok,0x3b (type 1)
+vram-control,"vkAllocateMemory(dedicated, export OPAQUE_WIN32)",ok,64 MiB; CUDA free device memory -64 MiB
+vram-control,vkBindBufferMemory,ok,
+vram-control,vkGetMemoryWin32HandleKHR,ok,
+vram-control,"cudaImportExternalMemory(OpaqueWin32, dedicated)",ok,size 64 MiB
+vram-control,cudaExternalMemoryGetMappedBuffer,ok,
+vram-control,gpu_write_gpu_read,ok,0 of 16777216 words differ (not host-visible)
+vram-control,gpu_read_rate,ok,821.1 GB/s (kernel reads 64 MiB through the imported pointer)

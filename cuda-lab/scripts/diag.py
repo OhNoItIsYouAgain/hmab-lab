@@ -273,6 +273,18 @@ def rebar():
     for k, v in vulkan.items():
         print(f'  {k}: {v}', flush=True)
     extra = {'vulkan': vulkan, 'cpu_phase_build': build}
+    rows = rows_of([exe, 'import'])
+    for r in rows:
+        print(f"  {r['test']:13} {r['call']:48} {r['result']:10} {r['detail']}", flush=True)
+    write('rebar-import', rows, 'rebar import (step 3d-F path (a)): the Vulkan -> CUDA chain of variant F, one row per '
+          'call; a failed call is a result. Per memory type (bar: the CPU-visible VRAM type, DEVICE_LOCAL|HOST_VISIBLE|'
+          'HOST_COHERENT; vram-control: the largest DEVICE_LOCAL-only type): a 64 MiB buffer created exportable '
+          '(OPAQUE_WIN32) and its memoryTypeBits, a dedicated exported allocation (with the change of CUDA free device '
+          'memory), vkGetMemoryWin32HandleKHR, cudaImportExternalMemory (OpaqueWin32, dedicated), '
+          'cudaExternalMemoryGetMappedBuffer; for a host-visible type the CPU writes all 64 MiB through the Vulkan '
+          'mapping and a kernel checks every word, then a kernel writes and the CPU reads every word back '
+          '(cpu_read_rate is that read); gpu_read_rate: a kernel reads 64 MiB through the imported pointer (best of 5). '
+          'References: the same kernel on cudaMalloc VRAM and on zero-copy pinned RAM.', extra)
     rows = rows_of([exe, 'bw', '--header'])
     for r in rows:
         print(f"  {r['test']:8} {r['mem']:9} {r['workload']:14} {r['threads']:>2} thr  {float(r['mb']):8.3f} MB  "

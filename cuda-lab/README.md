@@ -123,7 +123,10 @@ the `blockfill` grid with three ways of writing into VRAM against RAM + per-rang
 per-64 KiB-block copies, issued through CUDA (one `cudaMemcpyAsync` per range, or one gather
 kernel that reads all ranges from pinned RAM) and through Vulkan (one command per range or
 all ranges as regions of one command). `build/diag/rebar.exe info` prints the Vulkan memory types and
-whether the driver lets that memory be exported (stored in the result JSON). `rebar.exe` links
+whether the driver lets that memory be exported (stored in the result JSON). The step first runs
+`rebar.exe import` (`diag-rebar-import-*`): the whole Vulkan -> CUDA chain for that memory type
+and a plain VRAM control, with the bytes checked both ways and where the memory really is
+(VRAM taken, kernel and CPU read rates). `rebar.exe` links
 the CPU phase built like `hmab.exe`'s (clang-cl, `cpu-flags.txt`); `rebar-msvc.exe` links the
 cl build of `hmab-msvc.exe` and repeats the `blockfill` grid (`diag-rebar-blockfill-msvc-*`).
 The JSON's `cpu_phase_build` names the compiler of the binary that was measured. The
@@ -132,8 +135,9 @@ and the loader (`vulkan-1.dll`) comes with the NVIDIA driver, so no Vulkan SDK i
 With the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home) installed,
 `HMAB_VK_VALIDATION=1` turns on the Khronos validation layer. A full variant F
 (`--variant rebar`, the state in CPU-visible VRAM shared with CUDA) is on branch
-`wip/rebar-variant`; on Windows 10 the driver does not let CUDA import that memory
-(report `docs/work/findings_0412_1100.md`).
+`wip/rebar-variant`. Driver 610.88 did not let CUDA import that memory (report
+`docs/work/findings_0412_1100.md`). 621.47 does, but places the exported allocation in system RAM:
+the import works, yet the GPU reads it at PCIe speed, like zero-copy (`docs/work/findings_0412_1600.md`).
 
 `make diag STEP=nvapi` (step 3d-F probe) tries the D3D12 route: CPU-visible VRAM from
 NVIDIA's NVAPI extension (headers and import library vendored in `third_party/nvapi`, MIT),
