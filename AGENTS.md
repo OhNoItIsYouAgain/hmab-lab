@@ -63,6 +63,8 @@ Measure on AC power with Low Power Mode off, and record the power source with ev
 | CMake / GNU Make / Python | 3.31.6 / 4.4.1 / 3.10.11 |
 | CPU | Intel Core i5-14500 (6 P-cores with HT + 8 E-cores, 20 threads) |
 | GPU | NVIDIA GeForce RTX 3090, 24 GB, PCIe 4.0 x16 (observed under load) |
+| Resizable BAR | on: BAR1 32768 MiB; Vulkan CPU-visible VRAM heap 24322 MiB (memory type 5). Checked 2026-12-04, step 3d |
+| Vulkan | loader 1.4.341 (installed with the driver); headers v1.4.341 vendored in `third_party/vulkan-headers` for `make diag STEP=rebar`. Optional: LunarG Vulkan SDK for the validation layer (`HMAB_VK_VALIDATION=1`) |
 
 Windows 10 has no hybrid-aware scheduling (Thread Director support arrived in Windows 11); an E-core runs the HMAB CPU phase about 1.85x slower than a P-core (`cuda-lab/results/diag-cpu-*.csv`). The CPU phase of `hmab.exe` (`cuda-lab/src/cpu_phase.cpp`) is compiled by clang-cl `-msse4.2`, the rest by nvcc with MSVC as host compiler; `hmab-msvc.exe` is the reference build with the CPU phase compiled by MSVC. Reason: on the CPU phase MSVC neither hoists the loop-invariant spawn hash nor vectorizes the loop, and clang-cl on the same source and core is 4.3x faster (`docs/work/findings_0312_2350.md`). PC sweep results whose JSON has no `cpu_phase_build` (all before 2026-12-04) used the MSVC CPU phase. Check with `winver`, `nvidia-smi`, `nvcc --version`, `cl`, `clang-cl --version`, `powercfg /getactivescheme`, and `WindowsSDKVersion` inside the vcvars environment.
 

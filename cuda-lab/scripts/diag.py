@@ -9,6 +9,8 @@
   diag.py rebar   CPU writes/reads of CPU-visible VRAM (Resizable BAR, via Vulkan) vs host
                   memory, HMAB mutate on both, and the upload C spans needs instead
                                                              -> results/diag-rebar-<stamp>.csv
+                  blockfill grid: CPU writes into VRAM (3 store patterns) vs RAM + copies
+                                                             -> results/diag-rebar-blockfill-<stamp>.csv
   diag.py all     build + cpu + mem + gpu + pattern + sched + rebar
 
 On Windows run it through `build.ps1 -Action diag` (or `make diag`), which loads vcvars.
@@ -129,7 +131,7 @@ def core_classes():
     return p, e
 
 
-def write(kind, rows, note):
+def write(kind, rows, note, extra=None):
     hmab.RESULTS.mkdir(exist_ok=True)
     path = hmab.RESULTS / f'diag-{kind}-{time.strftime("%Y%m%d-%H%M%S")}.csv'
     with path.open('w', newline='') as f:
@@ -142,6 +144,8 @@ def write(kind, rows, note):
     import json
     data = json.loads(meta.read_text())
     data['note'] = note
+    if extra:
+        data.update(extra)
     data['diag_sources_sha256'] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                    for p in sorted((ROOT / 'diag').iterdir()) if p.is_file()}
     with meta.open('w', newline='\n') as f:
@@ -217,16 +221,38 @@ def rebar():
     exe = OUT / f'rebar{EXE}'
     if not exe.is_file():
         sys.exit('no rebar binary; run diag.py build first')
-    rows = rows_of([exe, '--header'])
+    out = subprocess.run([str(exe), 'info'], capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit(f'{exe} info failed:\n{out.stderr}')
+    vulkan = dict(line.split('=', 1) for line in out.stdout.splitlines() if '=' in line)
+    for k, v in vulkan.items():
+        print(f'  {k}: {v}', flush=True)
+    extra = {'vulkan': vulkan}
+    rows = rows_of([exe, 'bw', '--header'])
     for r in rows:
         print(f"  {r['test']:8} {r['mem']:9} {r['workload']:14} {r['threads']:>2} thr  {float(r['mb']):8.3f} MB  "
               f"{float(r['ms_med']):10.4f} ms  {float(r['gbps']):7.2f} GB/s", flush=True)
-    write('rebar', rows, 'rebar (step 3d): CPU access to CPU-visible VRAM (Vulkan DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT, '
+    write('rebar', rows, 'rebar bw (step 3d): CPU access to CPU-visible VRAM (Vulkan DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT, '
           'mapped write-combined; mem=rebar) vs pinned and pageable host memory; medians. write/read/read_nt: 16-byte '
           'sequential stores/loads/MOVNTDQA split over threads (reads of rebar over 1 MB only); count: hmab_cpu_count; '
           'mutate: one hmab_cpu_mutate round on a 32 MB state (mb = bytes written; cpu_phase.cpp built by cl, not clang-cl); '
           'upload: the merged spans of one round copied pinned -> VRAM (cudaMemcpyAsync each + sync); copy: 64 MB in one copy. '
-          'gbps = mb * 2^20 / time.')
+          'gbps = mb * 2^20 / time.', extra)
+    rows = rows_of([exe, 'blockfill', '--header'])
+    for r in rows:
+        print(f"  span {r['span']:>4} dirty {r['dirty']:>4} {r['threads']} thr {r['path']:17} cpu {float(r['cpu_ms']):7.3f}  "
+              f"prep {float(r['prep_ms']):6.3f}  issue {float(r['issue_ms']):7.3f}  copy {float(r['copy_ms']):8.3f}  "
+              f"total {float(r['total_ms']):8.3f} ms  ({r['copies']} copies, {float(r['copy_mb']):.1f} MB)", flush=True)
+    write('rebar-blockfill', rows, 'rebar blockfill (step 3d): one round of CPU writes on the blockfill grid (32 MB state, '
+          'spans 256 B / 4 KiB, dirty = fill 0.01-0.9, 64 KiB blocks), medians of 7 rounds after 1 warmup. rebar-direct: '
+          'hmab_cpu_mutate writes into CPU-visible VRAM; rebar-memcpy / rebar-nt: each span generated in an L1 buffer '
+          '(bit-identical values, checked) and copied into VRAM with memcpy / 16-byte non-temporal stores, then sfence. '
+          'cuda-*: hmab_cpu_mutate into pinned RAM, one cudaMemcpyAsync per range + stream sync; vk-*: hmab_cpu_mutate into '
+          'a Vulkan host-visible (cached) buffer, copies to a device-local buffer in one submission + fence wait, either one '
+          'vkCmdCopyBuffer per range (cmds) or all ranges as regions of one vkCmdCopyBuffer (regions). Ranges: merged '
+          'written spans (spans) or runs of dirty 64 KiB blocks (blocks), built from the slot list (prep_ms). issue_ms: '
+          'enqueueing the copies; copy_ms includes issue_ms and the wait. cpu_phase.cpp built by cl. Times exclude the GPU '
+          'integrate and any readback.', extra)
 
 
 # Real hmab runs where scheduling could matter: long blocking waits (D, 1 dispatch),

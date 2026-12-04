@@ -113,6 +113,22 @@ Windows OS pages are 4 KB here; the logical tracking default remains 16 KB to ma
 Metal presets. `--page` must be a multiple of the OS page size. The last allocation
 page is padded, while copies and checksums stop at the actual particle state size.
 
+## Resizable BAR diagnostic (step 3d)
+
+`make diag STEP=rebar` (after `make diag STEP=build`) measures how fast the CPU writes and
+reads CPU-visible VRAM, the Resizable BAR window, against pinned and pageable RAM, and runs
+the `blockfill` grid with three ways of writing into VRAM against RAM + per-range or
+per-64 KiB-block copies, issued through CUDA and through Vulkan (one command per range or
+all ranges as regions of one command). `build/diag/rebar.exe info` prints the Vulkan memory types and
+whether the driver lets that memory be exported (stored in the result JSON). The
+VRAM is allocated through Vulkan: the headers are vendored in `third_party/vulkan-headers`
+and the loader (`vulkan-1.dll`) comes with the NVIDIA driver, so no Vulkan SDK is needed.
+With the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home) installed,
+`HMAB_VK_VALIDATION=1` turns on the Khronos validation layer. A full variant F
+(`--variant rebar`, the state in CPU-visible VRAM shared with CUDA) is on branch
+`wip/rebar-variant`; on Windows 10 the driver does not let CUDA import that memory
+(report `docs/work/findings_0412_1100.md`).
+
 ## Measurements and interpretation
 
 The seven preset names match Metal: `ab`, `rounds`, `state`, `recomp`, `dispatches`,

@@ -1,8 +1,12 @@
 // Step 3d diagnosis: CPU access to CPU-visible VRAM (the Resizable BAR window) against
-// host memory, plus the copy the dual variant needs instead. The VRAM comes from Vulkan
+// host memory, plus the copies the dual variant needs instead. The VRAM comes from Vulkan
 // (a DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT memory type, mapped write-combined);
-// CUDA only provides pinned host memory, VRAM and the copies. One CSV row per measurement.
+// CUDA only provides pinned host memory, VRAM and the copies. CSV on stdout.
 //
+// rebar info       key=value lines: device, driver, Vulkan versions, memory types and heaps,
+//                  and whether the CPU-visible VRAM type is allowed for an exportable buffer
+//                  (the reason CUDA cannot import it on Windows 10)
+// rebar bw         one row per test:
 //   write    sequential 16-byte stores over the buffer, split over T threads
 //   read     sequential 16-byte loads (XOR-reduced)
 //   read_nt  the same with MOVNTDQA streaming loads (the instruction meant for reading
@@ -13,6 +17,20 @@
 //   upload   after the mutate on pinned memory: the ranges variant C spans would copy
 //            (merged spans, cudaMemcpyAsync each, then sync), timed on the CPU
 //   copy     one cudaMemcpyAsync of the whole buffer, pinned -> VRAM, for reference
+// rebar blockfill  the blockfill grid (32 MB, spans 256 B / 4 KiB, fills 0.01-0.9, 64 KiB
+//                  blocks), one round of CPU writes per row and path:
+//   rebar-direct   hmab_cpu_mutate writes straight into CPU-visible VRAM (compiler's stores)
+//   rebar-memcpy   each span generated in an L1-resident buffer, then memcpy into VRAM
+//   rebar-nt       the same, copied with 16-byte non-temporal stores (MOVNTDQ)
+//   cuda-spans     hmab_cpu_mutate into pinned RAM, then one cudaMemcpyAsync per merged written
+//                  range (as variant C spans), stream sync
+//   cuda-blocks    the same, one cudaMemcpyAsync per run of dirty 64 KiB blocks (C pages)
+//   vk-spans-cmds     hmab_cpu_mutate into a Vulkan host buffer, then one vkCmdCopyBuffer per
+//                     merged range (one region each), one submit, fence wait
+//   vk-spans-regions  the same ranges as the regions of a single vkCmdCopyBuffer
+//   vk-blocks-regions the runs of dirty 64 KiB blocks as regions of a single vkCmdCopyBuffer
+// issue_ms: enqueueing the copies (cudaMemcpyAsync calls / recording + vkQueueSubmit);
+// copy_ms: from the first enqueue to the end of the sync, so it includes issue_ms.
 //
 // Reads from CPU-visible VRAM are slow (uncached, one PCIe round trip each), so the read
 // tests use a 1 MB buffer for mem=rebar and report GB/s, not a 64 MB time.
@@ -45,32 +63,41 @@ using Clock = std::chrono::steady_clock;
 static double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 static double median(std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; }
 static const size_t kMB = 1u << 20;
+static const VkMemoryPropertyFlags kBarFlags =
+    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 
-// ---- CPU-visible VRAM from Vulkan (no export: plain allocation, mapped) ----------------
-struct Bar {
+// ---- Vulkan: the CUDA device's twin, its memory types, one CPU-visible VRAM allocation --
+struct Vk {
     HMODULE lib = nullptr;
+    PFN_vkGetInstanceProcAddr gipa = nullptr;
     VkInstance inst = VK_NULL_HANDLE;
+    VkPhysicalDevice pd = VK_NULL_HANDLE;
+    VkPhysicalDeviceProperties props{};
+    VkPhysicalDeviceMemoryProperties mp{};
     VkDevice dev = VK_NULL_HANDLE;
-    VkDeviceMemory mem = VK_NULL_HANDLE;
-    void* ptr = nullptr;
-    uint32_t type = 0;
-    double heap_mib = 0;
-    PFN_vkFreeMemory FreeMemory = nullptr;
-    PFN_vkDestroyDevice DestroyDevice = nullptr;
-    PFN_vkDestroyInstance DestroyInstance = nullptr;
+    PFN_vkGetDeviceProcAddr gdpa = nullptr;
+    uint32_t loader_version = 0;
+    bool validation_layer = false, external_win32 = false;
+    uint32_t bar_type = UINT32_MAX;
+    double bar_heap_mib = 0;
 
-    Bar(size_t bytes, const unsigned char uuid[16]) {
+    template <typename F> F ip(const char* name) { return reinterpret_cast<F>(gipa(inst, name)); }
+    template <typename F> F dp(const char* name) { return reinterpret_cast<F>(gdpa(dev, name)); }
+
+    explicit Vk(const unsigned char uuid[16]) {
         lib = LoadLibraryA("vulkan-1.dll");
         if (!lib) die("vulkan-1.dll not found");
-        auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(reinterpret_cast<void*>(GetProcAddress(lib, "vkGetInstanceProcAddr")));
-        auto CreateInstance = reinterpret_cast<PFN_vkCreateInstance>(gipa(nullptr, "vkCreateInstance"));
-        auto EnumerateLayers = reinterpret_cast<PFN_vkEnumerateInstanceLayerProperties>(gipa(nullptr, "vkEnumerateInstanceLayerProperties"));
+        gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(reinterpret_cast<void*>(GetProcAddress(lib, "vkGetInstanceProcAddr")));
+        auto version = ip<PFN_vkEnumerateInstanceVersion>("vkEnumerateInstanceVersion");
+        if (version) version(&loader_version);
+        auto layers = ip<PFN_vkEnumerateInstanceLayerProperties>("vkEnumerateInstanceLayerProperties");
         const char* layer = "VK_LAYER_KHRONOS_validation";
+        uint32_t n = 0; layers(&n, nullptr);
+        std::vector<VkLayerProperties> ls(n); layers(&n, ls.data());
+        for (auto& l : ls) validation_layer |= !strcmp(l.layerName, layer);
         bool validation = false;
         if (const char* env = getenv("HMAB_VK_VALIDATION"); env && strcmp(env, "0")) {
-            uint32_t n = 0; EnumerateLayers(&n, nullptr);
-            std::vector<VkLayerProperties> ls(n); EnumerateLayers(&n, ls.data());
-            for (auto& l : ls) validation |= !strcmp(l.layerName, layer);
+            validation = validation_layer;
             fprintf(stderr, validation ? "rebar: validation layer on\n" : "rebar: HMAB_VK_VALIDATION set, but no validation layer (Vulkan SDK)\n");
         }
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
@@ -80,54 +107,239 @@ struct Bar {
         ici.pApplicationInfo = &app;
         ici.enabledLayerCount = validation ? 1 : 0;
         ici.ppEnabledLayerNames = &layer;
-        if (CreateInstance(&ici, nullptr, &inst) != VK_SUCCESS) die("vkCreateInstance failed");
-        DestroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(gipa(inst, "vkDestroyInstance"));
-        auto EnumeratePD = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(gipa(inst, "vkEnumeratePhysicalDevices"));
-        auto Props2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(gipa(inst, "vkGetPhysicalDeviceProperties2"));
-        auto MemProps = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(gipa(inst, "vkGetPhysicalDeviceMemoryProperties"));
-        auto CreateDevice = reinterpret_cast<PFN_vkCreateDevice>(gipa(inst, "vkCreateDevice"));
-        auto GetDeviceProcAddr = reinterpret_cast<PFN_vkGetDeviceProcAddr>(gipa(inst, "vkGetDeviceProcAddr"));
-        uint32_t n = 0; EnumeratePD(inst, &n, nullptr);
-        std::vector<VkPhysicalDevice> pds(n); EnumeratePD(inst, &n, pds.data());
-        VkPhysicalDevice pd = VK_NULL_HANDLE;
+        if (ip<PFN_vkCreateInstance>("vkCreateInstance")(&ici, nullptr, &inst) != VK_SUCCESS) die("vkCreateInstance failed");
+        auto enumerate = ip<PFN_vkEnumeratePhysicalDevices>("vkEnumeratePhysicalDevices");
+        auto props2 = ip<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2");
+        n = 0; enumerate(inst, &n, nullptr);
+        std::vector<VkPhysicalDevice> pds(n); enumerate(inst, &n, pds.data());
         for (auto c : pds) {
             VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
             VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &id};
-            Props2(c, &p2);
-            if (!memcmp(id.deviceUUID, uuid, VK_UUID_SIZE)) pd = c;
+            props2(c, &p2);
+            if (!memcmp(id.deviceUUID, uuid, VK_UUID_SIZE)) { pd = c; props = p2.properties; }
         }
         if (!pd) die("no Vulkan device with the CUDA device's UUID");
-        VkPhysicalDeviceMemoryProperties mp; MemProps(pd, &mp);
-        const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        type = UINT32_MAX;
+        ip<PFN_vkGetPhysicalDeviceMemoryProperties>("vkGetPhysicalDeviceMemoryProperties")(pd, &mp);
         for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
-            if ((mp.memoryTypes[i].propertyFlags & want) == want &&
-                (type == UINT32_MAX || mp.memoryHeaps[mp.memoryTypes[i].heapIndex].size > mp.memoryHeaps[mp.memoryTypes[type].heapIndex].size))
-                type = i;
-        if (type == UINT32_MAX) die("no DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT memory type");
-        heap_mib = (double)mp.memoryHeaps[mp.memoryTypes[type].heapIndex].size / kMB;
+            if ((mp.memoryTypes[i].propertyFlags & kBarFlags) == kBarFlags &&
+                (bar_type == UINT32_MAX || heap_of(i) > heap_of(bar_type)))
+                bar_type = i;
+        if (bar_type == UINT32_MAX) die("no DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT memory type");
+        bar_heap_mib = (double)heap_of(bar_type) / kMB;
+        auto exts = ip<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties");
+        n = 0; exts(pd, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> es(n); exts(pd, nullptr, &n, es.data());
+        for (auto& e : es) external_win32 |= !strcmp(e.extensionName, VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+        const char* ext = VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;  // only for the info query
         float prio = 1;
         VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
         q.queueCount = 1; q.pQueuePriorities = &prio;
         VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
         dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &q;
-        if (CreateDevice(pd, &dci, nullptr, &dev) != VK_SUCCESS) die("vkCreateDevice failed");
-        DestroyDevice = reinterpret_cast<PFN_vkDestroyDevice>(GetDeviceProcAddr(dev, "vkDestroyDevice"));
-        FreeMemory = reinterpret_cast<PFN_vkFreeMemory>(GetDeviceProcAddr(dev, "vkFreeMemory"));
-        auto Allocate = reinterpret_cast<PFN_vkAllocateMemory>(GetDeviceProcAddr(dev, "vkAllocateMemory"));
-        auto Map = reinterpret_cast<PFN_vkMapMemory>(GetDeviceProcAddr(dev, "vkMapMemory"));
-        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        ai.allocationSize = bytes; ai.memoryTypeIndex = type;
-        if (Allocate(dev, &ai, nullptr, &mem) != VK_SUCCESS) die("vkAllocateMemory from the CPU-visible VRAM type failed");
-        if (Map(dev, mem, 0, VK_WHOLE_SIZE, 0, &ptr) != VK_SUCCESS) die("vkMapMemory failed");
+        dci.enabledExtensionCount = external_win32 ? 1 : 0; dci.ppEnabledExtensionNames = &ext;
+        if (ip<PFN_vkCreateDevice>("vkCreateDevice")(pd, &dci, nullptr, &dev) != VK_SUCCESS) die("vkCreateDevice failed");
+        gdpa = ip<PFN_vkGetDeviceProcAddr>("vkGetDeviceProcAddr");
     }
-    ~Bar() {
-        FreeMemory(dev, mem, nullptr);  // also unmaps
-        DestroyDevice(dev, nullptr);
-        DestroyInstance(inst, nullptr);
+    ~Vk() {
+        dp<PFN_vkDestroyDevice>("vkDestroyDevice")(dev, nullptr);
+        ip<PFN_vkDestroyInstance>("vkDestroyInstance")(inst, nullptr);
         FreeLibrary(lib);
     }
+    VkDeviceSize heap_of(uint32_t type) const { return mp.memoryHeaps[mp.memoryTypes[type].heapIndex].size; }
+
+    // memoryTypeBits of a 4 MiB storage buffer, optionally created as exportable.
+    uint32_t buffer_bits(VkExternalMemoryHandleTypeFlagBits handle) {
+        VkExternalMemoryBufferCreateInfo e{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+        e.handleTypes = handle;
+        VkBufferCreateInfo b{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, handle ? &e : nullptr};
+        b.size = 4 * kMB;
+        b.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VkBuffer buf;
+        if (dp<PFN_vkCreateBuffer>("vkCreateBuffer")(dev, &b, nullptr, &buf) != VK_SUCCESS) return 0;
+        VkMemoryRequirements r{};
+        dp<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(dev, buf, &r);
+        dp<PFN_vkDestroyBuffer>("vkDestroyBuffer")(dev, buf, nullptr);
+        return r.memoryTypeBits;
+    }
+    uint32_t export_features(VkExternalMemoryHandleTypeFlagBits handle) {
+        VkPhysicalDeviceExternalBufferInfo bi{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bi.handleType = handle;
+        VkExternalBufferProperties bp{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+        ip<PFN_vkGetPhysicalDeviceExternalBufferProperties>("vkGetPhysicalDeviceExternalBufferProperties")(pd, &bi, &bp);
+        return bp.externalMemoryProperties.externalMemoryFeatures;
+    }
 };
+
+// One mapped allocation from the CPU-visible VRAM type (plain, not exportable).
+struct Bar {
+    Vk& vk;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    char* ptr = nullptr;
+    Bar(Vk& v, size_t bytes) : vk(v) {
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = bytes; ai.memoryTypeIndex = vk.bar_type;
+        if (vk.dp<PFN_vkAllocateMemory>("vkAllocateMemory")(vk.dev, &ai, nullptr, &mem) != VK_SUCCESS)
+            die("vkAllocateMemory from the CPU-visible VRAM type failed");
+        void* p = nullptr;
+        if (vk.dp<PFN_vkMapMemory>("vkMapMemory")(vk.dev, mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) die("vkMapMemory failed");
+        ptr = (char*)p;
+    }
+    ~Bar() { vk.dp<PFN_vkFreeMemory>("vkFreeMemory")(vk.dev, mem, nullptr); }  // also unmaps
+};
+
+// Vulkan copies RAM -> VRAM (paths vk-*): a host-visible buffer the CPU writes (the cached
+// host type if there is one, like pinned RAM), a device-local buffer, one command buffer.
+struct VkCopy {
+    Vk& vk;
+    VkBuffer src = VK_NULL_HANDLE, dst = VK_NULL_HANDLE;
+    VkDeviceMemory src_mem = VK_NULL_HANDLE, dst_mem = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cb = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    char* host = nullptr;
+    size_t size = 0;
+    PFN_vkBeginCommandBuffer Begin;
+    PFN_vkEndCommandBuffer End;
+    PFN_vkCmdCopyBuffer CmdCopy;
+    PFN_vkQueueSubmit Submit;
+    PFN_vkWaitForFences Wait;
+    PFN_vkResetFences ResetFences;
+    PFN_vkResetCommandBuffer ResetCb;
+
+    VkBuffer buffer(size_t bytes, VkBufferUsageFlags usage, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid,
+                    VkMemoryPropertyFlags prefer, VkDeviceMemory& mem) {
+        VkBufferCreateInfo b{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        b.size = bytes; b.usage = usage;
+        VkBuffer buf;
+        if (vk.dp<PFN_vkCreateBuffer>("vkCreateBuffer")(vk.dev, &b, nullptr, &buf) != VK_SUCCESS) die("vkCreateBuffer failed");
+        VkMemoryRequirements r{};
+        vk.dp<PFN_vkGetBufferMemoryRequirements>("vkGetBufferMemoryRequirements")(vk.dev, buf, &r);
+        uint32_t type = UINT32_MAX;
+        for (uint32_t i = 0; i < vk.mp.memoryTypeCount; ++i) {
+            VkMemoryPropertyFlags f = vk.mp.memoryTypes[i].propertyFlags;
+            if (!(r.memoryTypeBits >> i & 1) || (f & want) != want || (f & avoid)) continue;
+            if (type == UINT32_MAX || ((f & prefer) == prefer && (vk.mp.memoryTypes[type].propertyFlags & prefer) != prefer)) type = i;
+        }
+        if (type == UINT32_MAX) die("no memory type for a copy buffer");
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = r.size; ai.memoryTypeIndex = type;
+        if (vk.dp<PFN_vkAllocateMemory>("vkAllocateMemory")(vk.dev, &ai, nullptr, &mem) != VK_SUCCESS) die("vkAllocateMemory failed");
+        vk.dp<PFN_vkBindBufferMemory>("vkBindBufferMemory")(vk.dev, buf, mem, 0);
+        return buf;
+    }
+    VkCopy(Vk& v, size_t bytes) : vk(v) {
+        src = buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, src_mem);
+        dst = buffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 0, dst_mem);
+        size = bytes;
+        void* p = nullptr;
+        if (vk.dp<PFN_vkMapMemory>("vkMapMemory")(vk.dev, src_mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) die("vkMapMemory failed");
+        host = (char*)p;
+        vk.dp<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(vk.dev, 0, 0, &queue);
+        VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        pci.queueFamilyIndex = 0;
+        vk.dp<PFN_vkCreateCommandPool>("vkCreateCommandPool")(vk.dev, &pci, nullptr, &pool);
+        VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        cai.commandPool = pool; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount = 1;
+        vk.dp<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(vk.dev, &cai, &cb);
+        VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        vk.dp<PFN_vkCreateFence>("vkCreateFence")(vk.dev, &fci, nullptr, &fence);
+        Begin = vk.dp<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer");
+        End = vk.dp<PFN_vkEndCommandBuffer>("vkEndCommandBuffer");
+        CmdCopy = vk.dp<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer");
+        Submit = vk.dp<PFN_vkQueueSubmit>("vkQueueSubmit");
+        Wait = vk.dp<PFN_vkWaitForFences>("vkWaitForFences");
+        ResetFences = vk.dp<PFN_vkResetFences>("vkResetFences");
+        ResetCb = vk.dp<PFN_vkResetCommandBuffer>("vkResetCommandBuffer");
+    }
+    ~VkCopy() {
+        vk.dp<PFN_vkDestroyFence>("vkDestroyFence")(vk.dev, fence, nullptr);
+        vk.dp<PFN_vkDestroyCommandPool>("vkDestroyCommandPool")(vk.dev, pool, nullptr);
+        vk.dp<PFN_vkDestroyBuffer>("vkDestroyBuffer")(vk.dev, src, nullptr);
+        vk.dp<PFN_vkDestroyBuffer>("vkDestroyBuffer")(vk.dev, dst, nullptr);
+        vk.dp<PFN_vkFreeMemory>("vkFreeMemory")(vk.dev, src_mem, nullptr);
+        vk.dp<PFN_vkFreeMemory>("vkFreeMemory")(vk.dev, dst_mem, nullptr);
+    }
+    // Check: copy the whole device buffer back to a fresh host buffer and compare the ranges
+    // with the source, so the timed copies are known to have landed in VRAM.
+    void verify(const std::vector<std::pair<size_t, size_t>>& ranges) {
+        VkDeviceMemory rb_mem;
+        VkBuffer rb = buffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, rb_mem);
+        void* p = nullptr;
+        vk.dp<PFN_vkMapMemory>("vkMapMemory")(vk.dev, rb_mem, 0, VK_WHOLE_SIZE, 0, &p);
+        ResetCb(cb, 0);
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        Begin(cb, &bi);
+        VkBufferCopy all{0, 0, size};
+        CmdCopy(cb, dst, rb, 1, &all);
+        End(cb);
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1; si.pCommandBuffers = &cb;
+        Submit(queue, 1, &si, fence);
+        Wait(vk.dev, 1, &fence, VK_TRUE, UINT64_MAX);
+        ResetFences(vk.dev, 1, &fence);
+        for (auto& r : ranges)
+            if (memcmp((char*)p + r.first, host + r.first, r.second)) die("Vulkan copy: VRAM differs from the source");
+        vk.dp<PFN_vkDestroyBuffer>("vkDestroyBuffer")(vk.dev, rb, nullptr);
+        vk.dp<PFN_vkFreeMemory>("vkFreeMemory")(vk.dev, rb_mem, nullptr);
+    }
+    // Copies the ranges in one submission: one vkCmdCopyBuffer per range (regions = false)
+    // or one vkCmdCopyBuffer with every range as a region. issue_ms: recording + submit.
+    void copy(const std::vector<std::pair<size_t, size_t>>& ranges, bool regions, double& issue_ms, double& total_ms) {
+        static std::vector<VkBufferCopy> rs;
+        auto t0 = Clock::now();
+        ResetCb(cb, 0);
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        Begin(cb, &bi);
+        if (regions) {
+            rs.clear();
+            for (auto& r : ranges) rs.push_back({r.first, r.first, r.second});
+            if (!rs.empty()) CmdCopy(cb, src, dst, (uint32_t)rs.size(), rs.data());
+        } else {
+            for (auto& r : ranges) { VkBufferCopy c{r.first, r.first, r.second}; CmdCopy(cb, src, dst, 1, &c); }
+        }
+        End(cb);
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1; si.pCommandBuffers = &cb;
+        if (Submit(queue, 1, &si, fence) != VK_SUCCESS) die("vkQueueSubmit failed");
+        issue_ms = ms_since(t0);
+        if (Wait(vk.dev, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) die("vkWaitForFences failed");
+        ResetFences(vk.dev, 1, &fence);
+        total_ms = ms_since(t0);
+    }
+};
+
+static void info(Vk& vk, const cudaDeviceProp& prop) {
+    auto ver = [](uint32_t v) { return std::to_string(VK_API_VERSION_MAJOR(v)) + "." + std::to_string(VK_API_VERSION_MINOR(v)) + "." + std::to_string(VK_API_VERSION_PATCH(v)); };
+    uint32_t d = vk.props.driverVersion;  // NVIDIA packs major.minor in 10.8 bits
+    printf("device=%s\n", prop.name);
+    printf("vulkan_driver_version=%u.%02u\n", d >> 22, (d >> 14) & 0xff);
+    printf("vulkan_device_api=%s\n", ver(vk.props.apiVersion).c_str());
+    printf("vulkan_loader=%s\n", ver(vk.loader_version).c_str());
+    printf("vulkan_validation_layer=%s\n", vk.validation_layer ? "installed (Vulkan SDK)" : "not installed");
+    for (uint32_t i = 0; i < vk.mp.memoryTypeCount; ++i)
+        printf("memory_type_%u=flags 0x%x heap %u (%.0f MiB)\n", i, vk.mp.memoryTypes[i].propertyFlags,
+               vk.mp.memoryTypes[i].heapIndex, (double)vk.heap_of(i) / kMB);
+    printf("cpu_visible_vram_type=%u\n", vk.bar_type);
+    printf("cpu_visible_vram_heap_mib=%.0f\n", vk.bar_heap_mib);
+    printf("buffer_memory_type_bits_plain=0x%x\n", vk.buffer_bits((VkExternalMemoryHandleTypeFlagBits)0));
+    if (!vk.external_win32) { printf("buffer_export=VK_KHR_external_memory_win32 not supported\n"); return; }
+    struct { const char* name; VkExternalMemoryHandleTypeFlagBits h; } handles[] = {
+        {"opaque_win32", VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT},
+        {"opaque_win32_kmt", VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT},
+        {"d3d12_resource", VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT}};
+    for (auto& h : handles) {
+        uint32_t bits = vk.buffer_bits(h.h);
+        printf("buffer_memory_type_bits_%s=0x%x (external features 0x%x; CPU-visible VRAM type %s)\n", h.name, bits,
+               vk.export_features(h.h), (bits >> vk.bar_type) & 1 ? "allowed" : "excluded");
+    }
+}
 
 // ---- raw CPU access patterns --------------------------------------------------------
 static void write16(char* p, size_t n) {
@@ -169,14 +381,22 @@ static const Workload kWorkloads[] = {
     {"span256 d0.2", 256, 0.2},      // ab / rounds-like scattered spans
 };
 
-int main(int argc, char** argv) {
-    if (argc > 1 && !strcmp(argv[1], "--header")) printf("test,mem,workload,threads,mb,ms_med,gbps\n");
-    CUDA(cudaSetDevice(0));
-    cudaDeviceProp prop{};
-    CUDA(cudaGetDeviceProperties(&prop, 0));
+// Merged runs of the written spans (variant C spans).
+static void span_ranges(std::vector<uint32_t> s, size_t span, std::vector<std::pair<size_t, size_t>>& out) {
+    out.clear();
+    std::sort(s.begin(), s.end());
+    s.erase(std::unique(s.begin(), s.end()), s.end());
+    for (size_t i = 0; i < s.size();) {
+        size_t j = i + 1;
+        while (j < s.size() && s[j] == s[j - 1] + 1) ++j;
+        out.push_back({(size_t)s[i] * span, (j - i) * span});
+        i = j;
+    }
+}
+
+static void bw(Vk& vk) {
     const size_t big = 64 * kMB;
-    Bar bar(big, (const unsigned char*)prop.uuid.bytes);
-    fprintf(stderr, "rebar: %s, Vulkan memory type %u, CPU-visible VRAM heap %.0f MiB\n", prop.name, bar.type, bar.heap_mib);
+    Bar bar(vk, big);
     char* pinned = nullptr;
     CUDA(cudaHostAlloc((void**)&pinned, big, cudaHostAllocDefault));
     char* pageable = (char*)VirtualAlloc(nullptr, big, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -184,7 +404,7 @@ int main(int argc, char** argv) {
     CUDA(cudaMalloc((void**)&vram, big));
     cudaStream_t stream;
     CUDA(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
-    struct Mem { const char* name; char* p; } mems[] = {{"rebar", (char*)bar.ptr}, {"pinned", pinned}, {"pageable", pageable}};
+    struct Mem { const char* name; char* p; } mems[] = {{"rebar", bar.ptr}, {"pinned", pinned}, {"pageable", pageable}};
     for (auto& m : mems) memset(m.p, 0, big);
     const unsigned thread_counts[] = {1, 2, 4, 8};
 
@@ -229,18 +449,9 @@ int main(int argc, char** argv) {
                     hmab_cpu_mutate((Particle*)m.p, cs, 0, round++, slots.data(), t); })});
             }
         }
-        // upload of the merged spans of one round (variant C spans), pinned -> VRAM
         hmab_cpu_mutate((Particle*)pinned, cs, 0, 0, slots.data(), 1);
-        std::vector<uint32_t> s(slots);
-        std::sort(s.begin(), s.end());
-        s.erase(std::unique(s.begin(), s.end()), s.end());
         std::vector<std::pair<size_t, size_t>> ranges;
-        for (size_t i = 0; i < s.size();) {
-            size_t j = i + 1;
-            while (j < s.size() && s[j] == s[j - 1] + 1) ++j;
-            ranges.push_back({(size_t)s[i] * w.span, (j - i) * w.span});
-            i = j;
-        }
+        span_ranges(slots, w.span, ranges);
         double up_mb = 0;
         for (auto& r : ranges) up_mb += (double)r.second / kMB;
         emit({"upload", "pinned", w.name, 1, up_mb, timed(9, [&] {
@@ -252,5 +463,167 @@ int main(int argc, char** argv) {
     CUDA(cudaFree(vram));
     CUDA(cudaFreeHost(pinned));
     VirtualFree(pageable, 0, MEM_RELEASE);
+}
+
+// ---- blockfill grid ----------------------------------------------------------------
+enum class Store { Memcpy, Stream };
+
+// The spans of (f, r) in slot range [lo, hi), generated like cpu_phase.cpp's mutate_range
+// (bit-identical values) into an L1-resident buffer, then copied into dst span by span.
+static void mutate_staged(char* dst, const CpuShape& sh, uint32_t f, uint32_t r, uint32_t* slots,
+                          uint32_t lo, uint32_t hi, Store store) {
+    alignas(64) Particle buf[4096 / sizeof(Particle)];
+    uint32_t seed[8];
+    for (uint32_t k = 0; k < 8; ++k) seed[k] = hmab_spawn_seed(f, r, k);
+    const uint32_t spans = sh.spans, nslots = sh.slots, span_particles = sh.span_particles;
+    const size_t span_bytes = (size_t)span_particles * sizeof(Particle);
+    for (uint32_t i = 0; i < spans; ++i) {
+        uint32_t slot = hmab_slot(f, r, i, nslots);
+        if (slot < lo || slot >= hi) continue;
+        slots[i] = slot;
+        uint32_t p0 = slot * span_particles;
+        for (uint32_t j = 0; j < span_particles; ++j)
+            for (uint32_t k = 0; k < 4; ++k) {
+                buf[j].pos[k] = hmab_spawn_from_seed(p0 + j, seed[k], k);
+                buf[j].vel[k] = hmab_spawn_from_seed(p0 + j, seed[k + 4], k + 4);
+            }
+        char* out = dst + (size_t)p0 * sizeof(Particle);
+        if (store == Store::Memcpy) {
+            memcpy(out, buf, span_bytes);
+        } else {
+            const __m128i* src = (const __m128i*)buf;
+            for (size_t b = 0; b < span_bytes / 16; ++b) _mm_stream_si128((__m128i*)out + b, src[b]);
+        }
+    }
+    _mm_sfence();
+}
+
+static void blockfill(Vk& vk) {
+    const size_t state = 32 * kMB, block = 65536;
+    const char* dirties[] = {"0.01", "0.02", "0.05", "0.1", "0.2", "0.35", "0.5", "0.75", "0.9"};  // hmab.py BLOCKFILL_DIRTY
+    const size_t spans_b[] = {256, 4096};
+    const unsigned thread_counts[] = {1, 4};  // 4: best thread count of the tracking preset
+    const int reps = 7;
+    Bar bar(vk, state);
+    VkCopy vc(vk, state);
+    char* pinned = nullptr;
+    CUDA(cudaHostAlloc((void**)&pinned, state, cudaHostAllocDefault));
+    char* vram = nullptr;
+    CUDA(cudaMalloc((void**)&vram, state));
+    cudaStream_t stream;
+    CUDA(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    memset(bar.ptr, 0, state); _mm_sfence();
+    memset(pinned, 0, state);
+    memset(vc.host, 0, state);
+    std::vector<std::pair<size_t, size_t>> ranges;
+    std::vector<uint8_t> dirty_blocks(state / block);
+    auto block_runs = [&](const std::vector<uint32_t>& slots, size_t span) {
+        std::fill(dirty_blocks.begin(), dirty_blocks.end(), uint8_t{0});
+        for (uint32_t s : slots) dirty_blocks[(size_t)s * span / block] = 1;  // span <= block, aligned
+        ranges.clear();
+        for (size_t b = 0; b < dirty_blocks.size();) {
+            if (!dirty_blocks[b]) { ++b; continue; }
+            size_t e = b;
+            while (e < dirty_blocks.size() && dirty_blocks[e]) ++e;
+            ranges.push_back({b * block, (e - b) * block});
+            b = e;
+        }
+    };
+    const char* paths[] = {"rebar-direct", "rebar-memcpy", "rebar-nt", "cuda-spans", "cuda-blocks",
+                           "vk-spans-cmds", "vk-spans-regions", "vk-blocks-regions"};
+    for (size_t span : spans_b) for (const char* dtext : dirties) for (unsigned t : thread_counts) {
+        double dirty = atof(dtext);
+        CpuShape cs{};
+        cs.span_particles = (uint32_t)(span / sizeof(Particle));
+        cs.slots = (uint32_t)(state / span);
+        cs.spans = (uint32_t)llround(dirty * cs.slots);
+        cs.align_slots = hmab_align_slots(span, block);
+        std::vector<uint32_t> slots(cs.spans);
+        HmabPool pool(t);
+        for (const char* path : paths) {
+            std::vector<double> cpu, prep, issue, copy, total;
+            double copy_mb = 0, copies = 0;
+            bool cuda = !strncmp(path, "cuda", 4), vkp = !strncmp(path, "vk", 2);
+            bool blocks = strstr(path, "blocks") != nullptr;
+            for (int rep = -1; rep < reps; ++rep) {  // rep -1: warmup
+                uint32_t round = (uint32_t)(rep + 1);
+                auto t0 = Clock::now();
+                if (!strcmp(path, "rebar-direct") || cuda || vkp) {
+                    char* dst = cuda ? pinned : vkp ? vc.host : bar.ptr;
+                    hmab_cpu_mutate((Particle*)dst, cs, 1, round, slots.data(), t);
+                } else {
+                    Store store = !strcmp(path, "rebar-nt") ? Store::Stream : Store::Memcpy;
+                    pool.run([&](unsigned k) {
+                        uint32_t lo, hi;
+                        hmab_part_range(k, pool.size(), cs.slots, cs.align_slots, &lo, &hi);
+                        mutate_staged(bar.ptr, cs, 1, round, slots.data(), lo, hi, store);
+                    });
+                }
+                double c = ms_since(t0), p = 0, is = 0, x = 0;
+                if (cuda || vkp) {
+                    auto t1 = Clock::now();
+                    if (blocks) block_runs(slots, span); else span_ranges(slots, span, ranges);
+                    p = ms_since(t1);
+                    if (cuda) {
+                        auto t2 = Clock::now();
+                        for (auto& rg : ranges) CUDA(cudaMemcpyAsync(vram + rg.first, pinned + rg.first, rg.second, cudaMemcpyHostToDevice, stream));
+                        is = ms_since(t2);
+                        CUDA(cudaStreamSynchronize(stream));
+                        x = ms_since(t2);
+                    } else {
+                        vc.copy(ranges, strstr(path, "regions") != nullptr, is, x);
+                    }
+                    copy_mb = 0;
+                    for (auto& rg : ranges) copy_mb += (double)rg.second / kMB;
+                    copies = (double)ranges.size();
+                }
+                if (rep < 0) continue;
+                cpu.push_back(c); prep.push_back(p); issue.push_back(is); copy.push_back(x); total.push_back(c + p + x);
+            }
+            if (vkp && t == 1 && !strcmp(dtext, "0.01")) {
+                vc.verify(ranges);  // last round's ranges, copied from the current host bytes
+                fprintf(stderr, "rebar: span %zu: %s copies verified in VRAM\n", span, path);
+            }
+            printf("%zu,%s,%u,%s,%.4f,%.3f,%.0f,%.4f,%.4f,%.4f,%.4f,%.4f\n", span, dtext, t, path, (double)cs.spans * span / kMB,
+                   copy_mb, copies, median(cpu), median(prep), median(issue), median(copy), median(total));
+            fflush(stdout);
+        }
+        // Check once per span size that the staged paths write the same bytes as the HMAB code.
+        if (t == 1 && !strcmp(dtext, "0.01")) {
+            for (Store store : {Store::Memcpy, Store::Stream}) {
+                hmab_cpu_mutate((Particle*)pinned, cs, 2, 0, slots.data(), 1);
+                mutate_staged(bar.ptr, cs, 2, 0, slots.data(), 0, cs.slots, store);
+                std::vector<char> back(span);
+                for (uint32_t s : slots) {
+                    memcpy(back.data(), bar.ptr + (size_t)s * span, span);  // slow uncached reads, 1% of the state
+                    if (memcmp(back.data(), pinned + (size_t)s * span, span)) die("staged mutate differs from hmab_cpu_mutate");
+                }
+            }
+            fprintf(stderr, "rebar: span %zu: staged writes match hmab_cpu_mutate\n", span);
+        }
+    }
+    CUDA(cudaStreamDestroy(stream));
+    CUDA(cudaFree(vram));
+    CUDA(cudaFreeHost(pinned));
+}
+
+int main(int argc, char** argv) {
+    std::string mode = argc > 1 ? argv[1] : "";
+    bool header = argc > 2 && !strcmp(argv[2], "--header");
+    if (mode != "info" && mode != "bw" && mode != "blockfill") die("usage: rebar info | bw [--header] | blockfill [--header]");
+    CUDA(cudaSetDevice(0));
+    cudaDeviceProp prop{};
+    CUDA(cudaGetDeviceProperties(&prop, 0));
+    Vk vk((const unsigned char*)prop.uuid.bytes);
+    fprintf(stderr, "rebar: %s, Vulkan memory type %u, CPU-visible VRAM heap %.0f MiB\n", prop.name, vk.bar_type, vk.bar_heap_mib);
+    if (mode == "info") {
+        info(vk, prop);
+    } else if (mode == "bw") {
+        if (header) printf("test,mem,workload,threads,mb,ms_med,gbps\n");
+        bw(vk);
+    } else {
+        if (header) printf("span,dirty,threads,path,written_mb,copy_mb,copies,cpu_ms,prep_ms,issue_ms,copy_ms,total_ms\n");
+        blockfill(vk);
+    }
     return 0;
 }
