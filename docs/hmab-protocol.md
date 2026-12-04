@@ -56,7 +56,7 @@ Coherence rule: `full` and `pages` also copy bytes the CPU did not write, so the
 
 Within one lab, every variant and every copy policy with the same parameters ends with an identical checksum (FNV-1a 64 over the state bytes). All values come from hashes through exact float operations, and the only floating-point code (integrate) is the same kernel. Different workloads must give different checksums (the state must not stand still). `make check` verifies this.
 
-Bit equality across labs is not required: Metal compiles with fast-math by default and CUDA has its own fma contraction rules. [UNVERIFIED] whether they come out equal - worth comparing.
+Bit equality across labs is not required: Metal compiles with fast-math by default and CUDA has its own fma contraction rules. Observed so far: they come out equal, e.g. all 162 rows of the `inflight` preset in both wait modes (`docs/work/findings_0412_1640.md`) and the `gather` preset (`findings_0412_1520.md`).
 
 ## CSV
 
