@@ -1,0 +1,29 @@
+test,call,result,detail
+setup,cudaGetDeviceProperties,ok,NVIDIA GeForce RTX 3090
+setup,CreateDXGIFactory1,ok,
+setup,IDXGIFactory4::EnumAdapterByLuid,ok,CUDA device LUID
+setup,D3D12CreateDevice,ok,
+setup,CheckFeatureSupport(ARCHITECTURE),ok,UMA=0 CacheCoherentUMA=0
+setup,NvAPI_Initialize,ok,
+setup,NvAPI_SYS_GetDriverAndBranchVersion,ok,610.88 r610_85
+query,NvAPI_D3D12_QueryCpuVisibleVidmem,NvAPI -104 NVAPI_NOT_SUPPORTED,"total 0 MiB, free 0 MiB"
+nv-heap,NvAPI_D3D12_CreateHeap2,ok,"UPLOAD heap, CPUVISIBLE_VIDMEM; VRAM +64 MiB, system +0 MiB"
+nv-heap,ID3D12Device::CreatePlacedResource,ok,
+nv-heap,cpu_read_rate,ok,"0.03 GB/s (4 MiB, 16-byte loads)"
+nv-heap-shared,NvAPI_D3D12_CreateHeap2,NvAPI -1 NVAPI_ERROR,"UPLOAD heap, CPUVISIBLE_VIDMEM, SHARED"
+nv-heap-nohint-shared,NvAPI_D3D12_CreateHeap2,NvAPI -1 NVAPI_ERROR,"UPLOAD heap, NV flag NONE, SHARED"
+nv-committed,NvAPI_D3D12_CreateCommittedResource,ok,"UPLOAD buffer, CPUVISIBLE_VIDMEM; VRAM +64 MiB, system +0 MiB"
+nv-committed,cpu_read_rate,ok,"0.03 GB/s (4 MiB, 16-byte loads)"
+nv-committed-shared,NvAPI_D3D12_CreateCommittedResource,NvAPI -1 NVAPI_ERROR,"UPLOAD buffer, CPUVISIBLE_VIDMEM, SHARED"
+upload,ID3D12Device::CreateHeap,ok,"UPLOAD heap; VRAM +0 MiB, system +64 MiB"
+upload,ID3D12Device::CreatePlacedResource,ok,
+upload,cpu_read_rate,ok,"0.29 GB/s (4 MiB, 16-byte loads)"
+upload-shared,ID3D12Device::CreateHeap,HRESULT 0x80070057,"UPLOAD heap, SHARED"
+default-shared,ID3D12Device::CreateHeap,ok,"DEFAULT heap, SHARED; VRAM +64 MiB, system +0 MiB"
+default-shared,ID3D12Device::CreatePlacedResource,ok,
+default-shared,ID3D12Device::CreateSharedHandle,ok,
+default-shared,cudaImportExternalMemory(D3D12Heap),ok,size 64 MiB
+default-shared,cudaExternalMemoryGetMappedBuffer,ok,
+default-shared,gpu_write,ok,kernel writes all 64 MiB of the imported memory
+custom-l1,ID3D12Device::CreateHeap,HRESULT 0x80070057,"CUSTOM, WRITE_COMBINE, POOL_L1"
+custom-l1-shared,ID3D12Device::CreateHeap,HRESULT 0x80070057,"CUSTOM, WRITE_COMBINE, POOL_L1, SHARED"

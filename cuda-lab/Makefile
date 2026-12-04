@@ -5,7 +5,7 @@ FRAMES ?= 60
 WARMUP ?= 10
 # CPU wait for the GPU in sweeps: block | spin
 WAIT ?= block
-# diag step: all | build | cpu | mem | gpu | pattern | sched | rebar
+# diag step: all | build | cpu | mem | gpu | pattern | sched | rebar | nvapi
 STEP ?= all
 # Host compiler of the CPU phase (Windows): clang = hmab.exe (main), msvc = hmab-msvc.exe (reference)
 CPU_BUILD ?= clang

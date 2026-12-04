@@ -11,7 +11,9 @@
                                                              -> results/diag-rebar-<stamp>.csv
                   blockfill grid: CPU writes into VRAM (3 store patterns) vs RAM + copies
                                                              -> results/diag-rebar-blockfill-<stamp>.csv
-  diag.py all     build + cpu + mem + gpu + pattern + sched + rebar
+  diag.py nvapi   step 3d-F probe: CPU-visible VRAM through NVIDIA's NVAPI D3D12 extension,
+                  shared with CUDA? One row per call       -> results/diag-nvapi-<stamp>.csv
+  diag.py all     build + cpu + mem + gpu + pattern + sched + rebar + nvapi
 
 On Windows run it through `build.ps1 -Action diag` (or `make diag`), which loads vcvars.
 Do not run it next to a sweep: both measure the same machine.
@@ -32,6 +34,7 @@ ROOT = hmab.ROOT
 OUT = ROOT / 'build' / 'diag'
 COMMON = ROOT.parent / 'common'
 VULKAN = ROOT.parent / 'third_party' / 'vulkan-headers' / 'include'
+NVAPI = ROOT.parent / 'third_party' / 'nvapi'
 EXE = '.exe' if os.name == 'nt' else ''
 ARCH = os.environ.get('ARCH', '86')
 
@@ -94,6 +97,9 @@ def build():
     rebar_nvcc = ['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, f'-I{ROOT / "src"}', '-isystem', VULKAN,
                   nvcc_host, ROOT / 'diag' / 'rebar.cu']
     sh([*rebar_nvcc, ROOT / 'src' / 'cpu_phase.cpp', '-o', OUT / f'rebar-msvc{EXE}'])
+    # nvapi_probe: NVAPI headers and import library vendored (MIT); D3D12 / DXGI from the Windows SDK.
+    sh(['nvcc', '-std=c++17', f'-arch=sm_{ARCH}', f'-I{NVAPI}', nvcc_host, ROOT / 'diag' / 'nvapi_probe.cu',
+        NVAPI / 'amd64' / 'nvapi64.lib', '-ld3d12', '-ldxgi', '-o', OUT / f'nvapi_probe{EXE}'])
     for name, extra in [('msvc', []), ('msvc-avx2', ['/arch:AVX2'])]:
         sh(['cl', '/nologo', '/std:c++17', *flags['msvc'], *extra, inc, src,
             f'/Fe{OUT / f"cpu_bench-{name}{EXE}"}', f'/Fo{OUT}\\'])
@@ -289,6 +295,29 @@ def rebar():
               'the same grid as diag-rebar-blockfill, run right after it.', {**extra, 'cpu_phase_build': build_msvc})
 
 
+def nvapi():
+    exe = OUT / f'nvapi_probe{EXE}'
+    if not exe.is_file():
+        sys.exit('no nvapi_probe binary; run diag.py build first')
+    rows = rows_of([exe])
+    for r in rows:
+        print(f"  {r['test']:17} {r['call']:42} {r['result']:28} {r['detail']}", flush=True)
+    driver = next((r['detail'] for r in rows if r['call'] == 'NvAPI_SYS_GetDriverAndBranchVersion'), 'unknown')
+    write('nvapi', rows, 'nvapi probe (step 3d-F): can CUDA import CPU-visible VRAM allocated through the NVAPI '
+          'D3D12 extension on Windows 10? One row per call, in order: NvAPI_D3D12_QueryCpuVisibleVidmem; a 64 MiB '
+          'upload heap (NvAPI_D3D12_CreateHeap2) and upload buffer (NvAPI_D3D12_CreateCommittedResource) with the '
+          'CPU-visible VRAM hint, without and with D3D12_HEAP_FLAG_SHARED; for the shared ones CreateSharedHandle, '
+          'cudaImportExternalMemory (D3D12 heap / resource), cudaExternalMemoryGetMappedBuffer, then CPU writes via Map '
+          'checked by a CUDA kernel and kernel writes read back by the CPU (cpu_write_gpu_read / gpu_write_cpu_read). '
+          'For the unshared NVAPI allocations: cudaHostRegister of their CPU mapping (Mapped, Mapped|IoMemory), '
+          'cudaHostGetDevicePointer, the same two checks and the kernel read rate through that pointer. Placement: change '
+          'of the process DXGI video memory usage, local (VRAM) vs non-local (system), and the CPU read rate of the mapped '
+          'buffer (4 MiB). Controls: plain upload heaps (unshared, shared), CreateHeap2 with the hint off, a shared default '
+          'heap imported into CUDA, D3D12 custom heaps in the GPU memory pool (L1) with CPU write-combine access; '
+          'reference: kernel read rate of cudaMalloc VRAM and of zero-copy pinned RAM. A failed call is a result, not an error.',
+          {'nvapi_driver': driver, 'nvapi_sdk': 'github.com/NVIDIA/nvapi 51e5aae (R620-Developer SDK), MIT'})
+
+
 # Real hmab runs where scheduling could matter: long blocking waits (D, 1 dispatch),
 # the largest CPU-phase gap (crossover dirty 0.5, readback 0) and ab C full.
 SCHED_CASES = {
@@ -342,7 +371,7 @@ def sched():
 if __name__ == '__main__':
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'all'
     steps = {'build': [build], 'cpu': [cpu], 'mem': [mem], 'gpu': [gpu], 'pattern': [pattern], 'sched': [sched],
-             'rebar': [rebar], 'all': [build, cpu, mem, gpu, pattern, sched, rebar]}
+             'rebar': [rebar], 'nvapi': [nvapi], 'all': [build, cpu, mem, gpu, pattern, sched, rebar, nvapi]}
     if cmd not in steps:
         sys.exit(__doc__)
     for step in steps[cmd]:

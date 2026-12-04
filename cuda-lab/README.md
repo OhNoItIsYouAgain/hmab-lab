@@ -133,6 +133,12 @@ With the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home) installed,
 `wip/rebar-variant`; on Windows 10 the driver does not let CUDA import that memory
 (report `docs/work/findings_0412_1100.md`).
 
+`make diag STEP=nvapi` (step 3d-F probe) tries the D3D12 route: CPU-visible VRAM from
+NVIDIA's NVAPI extension (headers and import library vendored in `third_party/nvapi`, MIT),
+shared with CUDA. It writes one CSV row per call. On driver 610.88 the memory lands in VRAM,
+but D3D12 does not share CPU-accessible heaps, so CUDA cannot import it (report
+`docs/work/findings_0412_1145.md`). Rerun it, with `rebar.exe info`, after driver updates.
+
 ## Measurements and interpretation
 
 The seven preset names match Metal: `ab`, `rounds`, `state`, `recomp`, `dispatches`,

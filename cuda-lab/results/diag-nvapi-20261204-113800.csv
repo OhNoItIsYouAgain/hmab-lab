@@ -1,0 +1,17 @@
+test,call,result,detail
+setup,cudaGetDeviceProperties,ok,NVIDIA GeForce RTX 3090
+setup,CreateDXGIFactory1,ok,
+setup,IDXGIFactory4::EnumAdapterByLuid,ok,CUDA device LUID
+setup,D3D12CreateDevice,ok,
+setup,CheckFeatureSupport(ARCHITECTURE),ok,UMA=0 CacheCoherentUMA=0
+setup,NvAPI_Initialize,ok,
+setup,NvAPI_SYS_GetDriverAndBranchVersion,ok,610.88 r610_85
+query,NvAPI_D3D12_QueryCpuVisibleVidmem,NvAPI -104 NVAPI_NOT_SUPPORTED,"total 0 MiB, free 0 MiB"
+heap,NvAPI_D3D12_CreateHeap2,ok,"UPLOAD, CPUVISIBLE_VIDMEM; CPU-visible VRAM free 0 MiB -> 0 MiB"
+heap,ID3D12Device::CreatePlacedResource,ok,
+heap-shared,NvAPI_D3D12_CreateHeap2,NvAPI -1 NVAPI_ERROR,"UPLOAD, CPUVISIBLE_VIDMEM, SHARED; CPU-visible VRAM free 0 MiB -> 0 MiB"
+committed,NvAPI_D3D12_CreateCommittedResource,ok,"UPLOAD buffer, CPUVISIBLE_VIDMEM; CPU-visible VRAM free 0 MiB -> 0 MiB"
+committed,ID3D12Resource::Map,ok,
+committed-shared,NvAPI_D3D12_CreateCommittedResource,NvAPI -1 NVAPI_ERROR,"UPLOAD buffer, CPUVISIBLE_VIDMEM, SHARED; CPU-visible VRAM free 0 MiB -> 0 MiB"
+custom-l1,ID3D12Device::CreateHeap,HRESULT 0x80070057,"CUSTOM, WRITE_COMBINE, POOL_L1, no NVAPI"
+custom-l1-shared,ID3D12Device::CreateHeap,HRESULT 0x80070057,"CUSTOM, WRITE_COMBINE, POOL_L1, no NVAPI, SHARED"

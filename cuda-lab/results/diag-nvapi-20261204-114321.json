@@ -1,0 +1,27 @@
+{
+  "created_at": "2026-12-04T10:43:21.677488+00:00",
+  "preset": "diag-nvapi",
+  "frames": 0,
+  "warmup": 0,
+  "wait": "block",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "cpu": "Intel(R) Core(TM) i5-14500",
+  "python": "3.10.11",
+  "gpu": "name, driver_version, pci.bus_id, pcie.link.gen.current, pcie.link.width.current, memory.total [MiB]\nNVIDIA GeForce RTX 3090, 610.88, 00000000:01:00.0, 4, 16, 24576 MiB",
+  "cuda_toolkit": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2024 NVIDIA Corporation\nBuilt on Wed_Oct_30_01:18:48_Pacific_Daylight_Time_2024\nCuda compilation tools, release 12.6, V12.6.85\nBuild cuda_12.6.r12.6/compiler.35059454_0",
+  "binary_sha256": "a3aa0d31e641b71e247d425fc995dca262295c7b7177f90e9c950587cc47d97a",
+  "source_sha256": "7a54bdafc7a1c11ff99762ed41a6c9540470543048f833193366d064b3ae6f67",
+  "cpu_phase_sha256": "1bb8b419bdd733c3dd0890466dd781600ba3a6e6bea2d3be683305e0f1b012ac",
+  "cpu_phase_build": "clang-cl 18.1.8 sse4.2",
+  "spec_sha256": "38b5303422a7a7ad770af9e39378f9a7271fc946b29736aa8453a58b42cd2341",
+  "timing": "encode overlaps device execution; gpu_ms is CUDA event elapsed interval, including submission gaps",
+  "note": "nvapi probe (step 3d-F): can CUDA import CPU-visible VRAM allocated through the NVAPI D3D12 extension on Windows 10? One row per call, in order: NvAPI_D3D12_QueryCpuVisibleVidmem; a 64 MiB upload heap (NvAPI_D3D12_CreateHeap2) and upload buffer (NvAPI_D3D12_CreateCommittedResource) with the CPU-visible VRAM hint, without and with D3D12_HEAP_FLAG_SHARED; for the shared ones CreateSharedHandle, cudaImportExternalMemory (D3D12 heap / resource), cudaExternalMemoryGetMappedBuffer, then CPU writes via Map checked by a CUDA kernel and kernel writes read back by the CPU (cpu_write_gpu_read / gpu_write_cpu_read). For the unshared NVAPI allocations: cudaHostRegister of their CPU mapping (Mapped, Mapped|IoMemory), cudaHostGetDevicePointer, the same two checks and the kernel read rate through that pointer. Placement: change of the process DXGI video memory usage, local (VRAM) vs non-local (system), and the CPU read rate of the mapped buffer (4 MiB). Controls: plain upload heaps (unshared, shared), CreateHeap2 with the hint off, a shared default heap imported into CUDA, D3D12 custom heaps in the GPU memory pool (L1) with CPU write-combine access; reference: kernel read rate of cudaMalloc VRAM and of zero-copy pinned RAM. A failed call is a result, not an error.",
+  "nvapi_driver": "610.88 r610_85",
+  "nvapi_sdk": "github.com/NVIDIA/nvapi 51e5aae (R620-Developer SDK), MIT",
+  "diag_sources_sha256": {
+    "cpu_bench.cpp": "8a186af3d48a257b25bcd264b4d89e482b1548c017c9ab45efe7f7613633a746",
+    "nvapi_probe.cu": "786fc42dc94e355c09ade785f09613e2ace5199f410bf4fa7cf9f60955cf56c2",
+    "rebar.cu": "bd5ea71d08c05203e18df9e27b57c3fce247d24182c743a1353a1d09772f0fd6",
+    "zc.cu": "d0ae0ffa1b456ab82625352a5969dfeb98d87eb1f5b678bba069d65e9354ff86"
+  }
+}
