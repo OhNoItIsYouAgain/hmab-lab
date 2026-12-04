@@ -64,14 +64,16 @@ def gpu_identity(gpu):
 
 
 def batch_id(csv_path):
-    """Files measured by the same build under the same settings: binary hash, frames, warmup and,
-    on the PC, the GPU/driver line without its *.current fields. Files without a JSON never join a batch."""
+    """Files measured by the same build under the same settings: binary hash, frames, warmup, the
+    M1's power source and, on the PC, the GPU/driver line without its *.current fields. Files without a JSON never join a batch."""
     meta_path = csv_path.with_suffix(".json")
     if not meta_path.exists():
         return None
     m = json.loads(meta_path.read_text())
+    # The M1's power source too: a battery run never joins an AC batch.
+    power = (m.get("power") or {}).get("source")
     return json.dumps([m.get("binary_sha256") or m.get("binaries_sha256"), m.get("frames"), m.get("warmup"),
-                       gpu_identity(m.get("gpu"))], sort_keys=True)
+                       gpu_identity(m.get("gpu")), power], sort_keys=True)
 
 
 def merge_runs(runs, names):

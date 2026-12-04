@@ -10,32 +10,32 @@ How to read the numbers: we call a tie when the slower median is within 10% of t
 
 In each `crossover` exchange the CPU writes selected ranges of a 32 MB state and reads a configurable prefix. The GPU then updates the whole state. The chart compares M1 shared memory against two PC strategies that both keep a full buffer in VRAM.
 
-- **Copy everything both ways.** The M1 is faster in 11 of 12 cases and ties in the twelfth with a blocking wait (PC/M1 frame time 1.08-1.61x). It is faster in all 12 with a spinning wait (1.56-2.09x).
-- **Upload the changed ranges and download the requested prefix.** At 5% writes and zero readback with a blocking wait, the PC takes 3.94 ms per frame against 16.74 ms on the M1. At 50% writes and full readback it takes 41.04 ms against 32.56 ms. Counting writes plus readback as a fraction of the state, the PC/M1 ratio passes 1.0 between 105% and 120% with a blocking wait and between 55% and 70% with a spinning wait. [All 12 workloads and both wait modes](figures/data.md)
+- **Copy everything both ways.** The M1 is faster in 9 of 12 cases and ties in three with a blocking wait (PC/M1 frame time 1.08-1.51x). It is faster in all 12 with a spinning wait (1.54-2.05x).
+- **Upload the changed ranges and download the requested prefix.** At 5% writes and zero readback with a blocking wait, the PC takes 3.91 ms per frame against 17.12 ms on the M1. At 50% writes and full readback it takes 39.42 ms against 32.80 ms. Counting writes plus readback as a share of the state, the PC/M1 ratio passes 1.0 at about 120% with a blocking wait and between 55% and 70% with a spinning wait. Those shares count the CPU's writes with repeats (`--dirty`) plus the readback prefix. The bytes that actually change are fewer: about 1 - e^-dirty of the state, 39% at dirty 0.5. [All 12 workloads and both wait modes](figures/data.md)
 
 A third strategy lets the GPU update host memory over PCIe (zero-copy). Both zero-copy and full copying work without a list of CPU writes.
 
-The table uses the same 43 comparisons for each row, with the M1 using shared memory throughout. It covers `crossover` (24), `rounds` (12), `ab` (1), `recomp` (1) and `dispatches` (5). Each comparison matches the workload and wait mode, with 10 warmup frames, 60 measured frames and matching checksums.
+The table uses the same 43 comparisons for each row, with the M1 using shared memory throughout. It covers `crossover` (24), `rounds` (12), `ab` (1), `recomp` (1) and `dispatches` (5). Each comparison matches the workload and wait mode, with 10 warmup frames, 60 measured frames and matching checksums. Every frame time is the median of three interleaved runs on each machine. One machine's runs of a row differ by 1-9% in the median and by up to 1.37x on the M1 with a blocking wait. `make tally` recomputes the table.
 
 | PC strategy | M1 faster | Tie | PC faster |
 |---|---:|---:|---:|
-| Full copy both ways | 37 | 5 | 1 |
-| Faster of full copy and zero-copy for each configuration | 16 | 25 | 2 |
-| Fastest measured PC variant that keeps the CPU work on the CPU, including selective copies | 5 | 24 | 14 |
+| Full copy both ways | 35 | 7 | 1 |
+| Faster of full copy and zero-copy for each configuration | 15 | 23 | 5 |
+| Fastest measured PC variant that keeps the CPU work on the CPU, including selective copies | 6 | 21 | 16 |
 
-The 42 of 43 wins or ties apply to full copying. The other rows select the fastest eligible result after measurement. The counts describe this test grid, with 24 points from one preset. Game workload frequencies and the cost of choosing a strategy at runtime would need separate measurements. [Source files and counting method](work/findings_0412_0958.md)
+The 42 of 43 wins or ties apply to full copying. The other rows select the fastest eligible result after measurement. The counts describe this test grid, with 24 points from one preset. Game workload frequencies and the cost of choosing a strategy at runtime would need separate measurements. With single runs the table read 37 / 5 / 1, 16 / 25 / 2 and 5 / 24 / 14. [Counting method](work/findings_0412_0958.md), [repeated runs: M1](work/findings_0412_1800.md), [PC](work/findings_0412_1855.md)
 
 ### Cases where the PC was faster
 
 The dispatch result below uses full copying. The latency and scattered-write results use zero-copy.
 
-- **Many GPU dispatches per exchange.** At 1,000 dispatches per exchange (32 MB, four exchanges), the PC with full copies took 32.6 ms per frame against 50.5 ms on the M1. The M1 recorded 30.2 ms of GPU time, and its short bursts cost more per dispatch than long runs. Clock scaling between bursts is one possible explanation and remains untested. [Dispatch measurements and hypothesis H7](findings.md#h7-dispatch-count-is-its-own-cost-axis-short-gpu-bursts-pay-more-on-m1)
+- **Many GPU dispatches per exchange.** At 1,000 dispatches per exchange (32 MB, four exchanges), the PC with full copies took 33.2 ms per frame against 49.2 ms on the M1. The M1 recorded 28.7 ms of GPU time, and its short bursts cost more per dispatch than long runs. Clock scaling between bursts is one possible explanation and remains untested. [Dispatch measurements and hypothesis H7](findings.md#h7-dispatch-count-is-its-own-cost-axis-short-gpu-bursts-pay-more-on-m1)
 - **A tiny state exchanged many times.** At 1 MB and 32 exchanges per frame (`latency`, blocking wait), the PC using zero-copy took 4.6 ms against 12.4 ms on the M1. At 4 MB the two tied. [Latency results](work/findings_0412_0810.md)
-- **Scattered small CPU writes.** At 90% fill with 256-byte writes, the PC using zero-copy took 23.5 ms against 38.1 ms on the M1. A separate CPU diagnostic also found faster scattered writes on the PC performance core. [Frame measurements](work/findings_0412_0810.md) and [CPU diagnostic](work/findings_0312_2350.md)
+- **Scattered small CPU writes.** With 256-byte writes totalling 90% of the state (about 59% of the bytes change), the PC using zero-copy took 23.5 ms against 38.1 ms on the M1. A separate CPU diagnostic also found faster scattered writes on the PC performance core. [Frame measurements](work/findings_0412_0810.md) and [CPU diagnostic](work/findings_0312_2350.md)
 
 ## 2. How the CPU waits changes the answer
 
-A CPU thread that sleeps until the GPU finishes wakes up slower: on the M1 the next CPU phase starts with a penalty of ~0.4-0.5 ms per exchange, and spinning instead of sleeping shortens M1 frames by 12-36%. The PC's copy path hardly notices the difference (5-8%). So with spinning on both machines the M1 wins more cases, with sleeping the PC does. Which one is right depends on what is modelled: a game's render thread spins on its fence, the emulator DirectDough works on waits by sleeping. Details: [work/findings_0312_2340.md](work/findings_0312_2340.md), [work/findings_0412_0005.md](work/findings_0412_0005.md).
+A CPU thread that sleeps until the GPU finishes wakes up slower: on the M1 the next CPU phase starts with a penalty of ~0.4-0.5 ms per exchange, and spinning instead of sleeping shortens M1 frames by 16-46% in `crossover`. The PC's copy paths hardly notice the difference (1-7%; medians of three runs). So with spinning on both machines the M1 wins more cases, with sleeping the PC does. Which one is right depends on what is modelled: a game's render thread spins on its fence, the emulator DirectDough works on waits by sleeping. Details: [work/findings_0312_2340.md](work/findings_0312_2340.md), [work/findings_0412_0005.md](work/findings_0412_0005.md).
 
 ### Rounds in flight: the CPU stops waiting for every exchange
 
@@ -64,7 +64,7 @@ DirectDough's emulator keeps about 20 submissions in flight, so it waits only wh
 
 Limits:
 - In both grids the CPU knows exactly what it wrote. Tracking unknown writes, as an emulator must, is not part of this mode yet.
-- The M1's synchronous lead against a PC that copies the whole state (37 of 43 comparisons) is untouched. That PC cannot use rounds in flight without knowing what changed.
+- The M1's synchronous lead against a PC that copies the whole state (35 of 43 comparisons, seven ties) is untouched. That PC cannot use rounds in flight without knowing what changed.
 
 [M1 side](work/findings_0412_1540.md), [PC side](work/findings_0412_1640.md), [high-touch rows: M1](work/findings_0412_1730.md), [PC](work/findings_0412_1735.md), [design](work/PLAN_inflight.md)
 
@@ -81,14 +81,14 @@ Details: [work/findings_0412_0845.md](work/findings_0412_0845.md) (M1), [work/fi
 
 ### When zero-copy does pay - and how easily it breaks
 
-- **One GPU pass per exchange gives different outcomes across workloads.** In `rounds` (32 MB, 256-byte writes, full readback), PC zero-copy was within 6% of the M1 at all six exchange counts under both wait modes. In `crossover` the GPU also makes one pass per exchange. With a blocking wait, zero-copy tied the M1 in eight cases and lost in four. With a spinning wait it lost all twelve. The separate `gpureads` sweep varies the number of GPU reads within an exchange. [Zero-copy comparisons](work/findings_0412_0810.md)
+- **One GPU pass per exchange gives different outcomes across workloads.** In `rounds` (32 MB, 256-byte writes, full readback), PC zero-copy was within 7% of the M1 at all six exchange counts under both wait modes. In `crossover` the GPU also makes one pass per exchange. With a blocking wait, zero-copy tied the M1 in six cases, lost three and won three. With a spinning wait it lost all twelve (medians of three runs). The separate `gpureads` sweep varies the number of GPU reads within an exchange. [Zero-copy comparisons](work/findings_0412_0810.md)
 - **The way the GPU writes host memory matters more than the bus.** Our first zero-copy kernel wrote each 32-byte particle as two 16-byte halves; over PCIe that ran at ~1 GB/s and made zero-copy look 10-20x worse than it is. Writing whole 512-byte runs per warp instruction brings it to ~28 GB/s, the bus rate. The compiler can bring the bad pattern back silently: a plain `a ? b : c` before the store became two half-warp stores, and only the machine code showed it. Details: [work/findings_0412_0810.md](work/findings_0412_0810.md).
 
 ## 4. Copy coarsely
 
 <p align="center"><img src="figures/blockfill.svg" width="760"></p>
 
-When only parts of a 64 KiB block changed, copying exactly the changed bytes means one copy command per range, and commands cost far more than bytes (about 1.3 us per range on the M1, 2.4 us on the PC). With writes of a few hundred bytes, copying the whole block wins at any fill - up to 4x on the M1 and 12x on the PC. With 4 KiB writes the break-even is at 5-10% of the block. Copying everything in one command is often faster than copying 5x fewer bytes in thousands of commands.
+When only parts of a 64 KiB block changed, copying exactly the changed bytes means one copy command per range, and commands cost far more than bytes (about 1.3 us per range on the M1, 2.4 us on the PC). With writes of a few hundred bytes, copying the whole block wins at any fill - up to 4x on the M1 and 12x on the PC. With 4 KiB writes the break-even is at 5-10% of the block. Here "fill" is the CPU's writes per exchange as a share of the state, repeats included: at 0.9, about 59% of the bytes change. Copying everything in one command is often faster than copying 5x fewer bytes in thousands of commands.
 
 This holds for one copy call per range: `cudaMemcpyAsync` on the PC (~1.8-2.5 us per range) or a blit on the M1 (~0.77 us of CPU encoding plus ~0.14 us of GPU time). Moved by one gather kernel per round, the same ranges cost 0.02-0.06 us each on the PC; a Vulkan copy range costs ~0.06 us. In the frame benchmark the gather kernel made exact ranges 2.3-9.5x faster than one copy per range with 256-byte writes on the PC, and 1.55-3.83x on the M1. The next cost was building the range list: sorting the written slots took up to 26.5 ms per frame on the PC and 13.2 ms on the M1. A bitmap of written slots with an edge scan builds the same ranges in at most 1.9 ms (PC) and 1.1 ms (M1). With both changes, exact ranges by gather beat whole 64 KiB blocks at every fill of the `blockfill` grid on the PC, by 1.11-1.76x, narrowest at fill 0.9 where both copy almost the same bytes. On the M1 they won or tied at every fill. Whether D3D12 copies cost like Vulkan's is not measured. [Gather on the PC](work/findings_0412_1205.md), [gather on the M1 and the blit cost](work/findings_0412_1455.md), [range builder: M1](work/findings_0412_1520.md), [PC](work/findings_0412_1620.md), [Vulkan copy costs](work/findings_0412_1100.md#q3-cost-per-copy-range-plan-path-d)
 

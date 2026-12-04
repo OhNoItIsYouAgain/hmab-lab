@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 420" width="1080" height="420" role="img" aria-labelledby="t d"><title id="t">Who wins: Apple M1 vs RTX 3090</title><desc id="d">PC frame time divided by M1 frame time against the share of the state the CPU touches per exchange. When the PC mirrors the whole state, as an emulator must, the M1 is faster in every row; when it copies only what changed, the PC is faster while the CPU touches little.</desc><style>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 420" width="1080" height="420" role="img" aria-labelledby="t d"><title id="t">Who wins: Apple M1 vs RTX 3090</title><desc id="d">PC frame time divided by M1 frame time against the share of the state the CPU touches per exchange. When the PC copies the whole state both ways, the M1 is faster or level in every row; when it copies only the changed ranges, the PC is faster while the CPU touches little.</desc><style>
 .bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.grid{stroke:#e4e3df}.axis{stroke:#b9b8b2}.tie{stroke:#52514e}.ink{stroke:#0b0b0b}.inkf{fill:#0b0b0b}
 .m1{stroke:#2a78d6}.pc{stroke:#eb6834}.m1f{fill:#2a78d6}.pcf{fill:#eb6834}.m1r{fill:#2a78d6;opacity:.08}.pcr{fill:#eb6834;opacity:.08}
 @media (prefers-color-scheme: dark){
@@ -8,8 +8,8 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,san
 .title{font-size:13px;font-weight:600}.small{font-size:11px}
 </style>
 <rect class="bg" width="1080" height="420" rx="8"/>
-<circle class="inkf" cx="76" cy="26" r="4"/><text class="t1 small" x="86" y="30">PC mirrors the whole state, as an emulator must</text>
-<circle class="ink" cx="406" cy="26" r="4" fill="none" stroke-width="1.5"/><text class="t1 small" x="416" y="30">PC copies only what changed, as a native game can</text>
+<circle class="inkf" cx="76" cy="26" r="4"/><text class="t1 small" x="86" y="30">PC copies the whole state both ways</text>
+<circle class="ink" cx="406" cy="26" r="4" fill="none" stroke-width="1.5"/><text class="t1 small" x="416" y="30">PC copies only the changed ranges</text>
 <rect class="m1r" x="100" y="70" width="400" height="140.4"/>
 <rect class="pcr" x="100" y="210.4" width="400" height="149.6"/>
 <text class="t2 small" x="108" y="86">M1 faster</text>
@@ -38,30 +38,30 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,san
 <text class="t2 small" transform="translate(56,215.0) rotate(-90)" text-anchor="middle"></text>
 <line class="tie" x1="100" x2="500" y1="210.4" y2="210.4" stroke-width="1.5" stroke-dasharray="1 3"/>
 <text class="t2 small" x="496" y="205.4" text-anchor="end"></text>
-<circle class="inkf" cx="112.5" cy="169.0" r="4.5"><title>mirrors: PC / M1 = 1.61</title></circle>
-<circle class="inkf" cx="150.0" cy="194.0" r="4.5"><title>mirrors: PC / M1 = 1.21</title></circle>
-<circle class="inkf" cx="175.0" cy="184.8" r="4.5"><title>mirrors: PC / M1 = 1.34</title></circle>
-<circle class="inkf" cx="212.5" cy="200.7" r="4.5"><title>mirrors: PC / M1 = 1.12</title></circle>
-<circle class="inkf" cx="225.0" cy="193.6" r="4.5"><title>mirrors: PC / M1 = 1.21</title></circle>
-<circle class="inkf" cx="237.5" cy="183.6" r="4.5"><title>mirrors: PC / M1 = 1.36</title></circle>
-<circle class="inkf" cx="275.0" cy="197.7" r="4.5"><title>mirrors: PC / M1 = 1.16</title></circle>
-<circle class="inkf" cx="287.5" cy="203.8" r="4.5"><title>mirrors: PC / M1 = 1.08</title></circle>
-<circle class="inkf" cx="350.0" cy="192.2" r="4.5"><title>mirrors: PC / M1 = 1.23</title></circle>
-<circle class="inkf" cx="362.5" cy="187.2" r="4.5"><title>mirrors: PC / M1 = 1.31</title></circle>
-<circle class="inkf" cx="400.0" cy="189.3" r="4.5"><title>mirrors: PC / M1 = 1.27</title></circle>
-<circle class="inkf" cx="475.0" cy="180.5" r="4.5"><title>mirrors: PC / M1 = 1.41</title></circle>
-<circle class="ink" cx="112.5" cy="336.7" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.24</title></circle>
-<circle class="ink" cx="150.0" cy="296.4" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.37</title></circle>
-<circle class="ink" cx="175.0" cy="279.7" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.45</title></circle>
-<circle class="ink" cx="212.5" cy="261.2" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.56</title></circle>
-<circle class="ink" cx="225.0" cy="248.2" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.65</title></circle>
-<circle class="ink" cx="237.5" cy="243.6" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.68</title></circle>
-<circle class="ink" cx="275.0" cy="236.2" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.74</title></circle>
-<circle class="ink" cx="287.5" cy="241.5" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.70</title></circle>
-<circle class="ink" cx="350.0" cy="218.1" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.92</title></circle>
-<circle class="ink" cx="362.5" cy="215.1" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.95</title></circle>
-<circle class="ink" cx="400.0" cy="208.9" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.02</title></circle>
-<circle class="ink" cx="475.0" cy="190.2" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.26</title></circle>
+<circle class="inkf" cx="112.5" cy="174.6" r="4.5"><title>mirrors: PC / M1 = 1.51</title></circle>
+<circle class="inkf" cx="150.0" cy="201.4" r="4.5"><title>mirrors: PC / M1 = 1.11</title></circle>
+<circle class="inkf" cx="175.0" cy="185.4" r="4.5"><title>mirrors: PC / M1 = 1.33</title></circle>
+<circle class="inkf" cx="212.5" cy="203.1" r="4.5"><title>mirrors: PC / M1 = 1.09</title></circle>
+<circle class="inkf" cx="225.0" cy="199.9" r="4.5"><title>mirrors: PC / M1 = 1.13</title></circle>
+<circle class="inkf" cx="237.5" cy="189.2" r="4.5"><title>mirrors: PC / M1 = 1.28</title></circle>
+<circle class="inkf" cx="275.0" cy="203.6" r="4.5"><title>mirrors: PC / M1 = 1.08</title></circle>
+<circle class="inkf" cx="287.5" cy="203.0" r="4.5"><title>mirrors: PC / M1 = 1.09</title></circle>
+<circle class="inkf" cx="350.0" cy="188.6" r="4.5"><title>mirrors: PC / M1 = 1.28</title></circle>
+<circle class="inkf" cx="362.5" cy="188.3" r="4.5"><title>mirrors: PC / M1 = 1.29</title></circle>
+<circle class="inkf" cx="400.0" cy="189.8" r="4.5"><title>mirrors: PC / M1 = 1.27</title></circle>
+<circle class="inkf" cx="475.0" cy="184.3" r="4.5"><title>mirrors: PC / M1 = 1.35</title></circle>
+<circle class="ink" cx="112.5" cy="339.4" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.23</title></circle>
+<circle class="ink" cx="150.0" cy="293.8" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.38</title></circle>
+<circle class="ink" cx="175.0" cy="279.8" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.45</title></circle>
+<circle class="ink" cx="212.5" cy="263.5" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.54</title></circle>
+<circle class="ink" cx="225.0" cy="249.0" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.64</title></circle>
+<circle class="ink" cx="237.5" cy="253.0" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.61</title></circle>
+<circle class="ink" cx="275.0" cy="245.9" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.67</title></circle>
+<circle class="ink" cx="287.5" cy="237.8" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.73</title></circle>
+<circle class="ink" cx="350.0" cy="212.1" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.98</title></circle>
+<circle class="ink" cx="362.5" cy="219.6" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.90</title></circle>
+<circle class="ink" cx="400.0" cy="210.2" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.00</title></circle>
+<circle class="ink" cx="475.0" cy="194.4" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.20</title></circle>
 <rect class="m1r" x="620" y="70" width="400" height="140.4"/>
 <rect class="pcr" x="620" y="210.4" width="400" height="149.6"/>
 <text class="t2 small" x="628" y="86">M1 faster</text>
@@ -90,28 +90,28 @@ text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,san
 <text class="t2 small" transform="translate(576,215.0) rotate(-90)" text-anchor="middle"></text>
 <line class="tie" x1="620" x2="1020" y1="210.4" y2="210.4" stroke-width="1.5" stroke-dasharray="1 3"/>
 <text class="t2 small" x="1016" y="205.4" text-anchor="end"></text>
-<circle class="inkf" cx="632.5" cy="146.1" r="4.5"><title>mirrors: PC / M1 = 2.09</title></circle>
-<circle class="inkf" cx="670.0" cy="152.4" r="4.5"><title>mirrors: PC / M1 = 1.94</title></circle>
-<circle class="inkf" cx="695.0" cy="155.7" r="4.5"><title>mirrors: PC / M1 = 1.87</title></circle>
-<circle class="inkf" cx="732.5" cy="163.3" r="4.5"><title>mirrors: PC / M1 = 1.72</title></circle>
+<circle class="inkf" cx="632.5" cy="147.8" r="4.5"><title>mirrors: PC / M1 = 2.05</title></circle>
+<circle class="inkf" cx="670.0" cy="152.7" r="4.5"><title>mirrors: PC / M1 = 1.94</title></circle>
+<circle class="inkf" cx="695.0" cy="153.8" r="4.5"><title>mirrors: PC / M1 = 1.91</title></circle>
+<circle class="inkf" cx="732.5" cy="161.1" r="4.5"><title>mirrors: PC / M1 = 1.76</title></circle>
 <circle class="inkf" cx="745.0" cy="164.7" r="4.5"><title>mirrors: PC / M1 = 1.69</title></circle>
-<circle class="inkf" cx="757.5" cy="153.6" r="4.5"><title>mirrors: PC / M1 = 1.92</title></circle>
-<circle class="inkf" cx="795.0" cy="162.3" r="4.5"><title>mirrors: PC / M1 = 1.74</title></circle>
-<circle class="inkf" cx="807.5" cy="171.4" r="4.5"><title>mirrors: PC / M1 = 1.56</title></circle>
-<circle class="inkf" cx="870.0" cy="170.4" r="4.5"><title>mirrors: PC / M1 = 1.58</title></circle>
-<circle class="inkf" cx="882.5" cy="151.5" r="4.5"><title>mirrors: PC / M1 = 1.96</title></circle>
-<circle class="inkf" cx="920.0" cy="159.4" r="4.5"><title>mirrors: PC / M1 = 1.80</title></circle>
-<circle class="inkf" cx="995.0" cy="170.9" r="4.5"><title>mirrors: PC / M1 = 1.57</title></circle>
-<circle class="ink" cx="632.5" cy="315.4" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.30</title></circle>
-<circle class="ink" cx="670.0" cy="246.0" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.67</title></circle>
-<circle class="ink" cx="695.0" cy="249.3" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.64</title></circle>
-<circle class="ink" cx="732.5" cy="223.2" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.86</title></circle>
-<circle class="ink" cx="745.0" cy="213.2" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.97</title></circle>
-<circle class="ink" cx="757.5" cy="216.3" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.94</title></circle>
-<circle class="ink" cx="795.0" cy="203.9" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.08</title></circle>
-<circle class="ink" cx="807.5" cy="204.8" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.07</title></circle>
-<circle class="ink" cx="870.0" cy="193.4" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.21</title></circle>
-<circle class="ink" cx="882.5" cy="180.8" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.40</title></circle>
-<circle class="ink" cx="920.0" cy="177.7" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.45</title></circle>
-<circle class="ink" cx="995.0" cy="178.7" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.44</title></circle>
+<circle class="inkf" cx="757.5" cy="156.2" r="4.5"><title>mirrors: PC / M1 = 1.86</title></circle>
+<circle class="inkf" cx="795.0" cy="164.5" r="4.5"><title>mirrors: PC / M1 = 1.69</title></circle>
+<circle class="inkf" cx="807.5" cy="170.3" r="4.5"><title>mirrors: PC / M1 = 1.58</title></circle>
+<circle class="inkf" cx="870.0" cy="170.6" r="4.5"><title>mirrors: PC / M1 = 1.58</title></circle>
+<circle class="inkf" cx="882.5" cy="155.2" r="4.5"><title>mirrors: PC / M1 = 1.88</title></circle>
+<circle class="inkf" cx="920.0" cy="160.9" r="4.5"><title>mirrors: PC / M1 = 1.76</title></circle>
+<circle class="inkf" cx="995.0" cy="172.9" r="4.5"><title>mirrors: PC / M1 = 1.54</title></circle>
+<circle class="ink" cx="632.5" cy="312.9" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.31</title></circle>
+<circle class="ink" cx="670.0" cy="242.1" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.69</title></circle>
+<circle class="ink" cx="695.0" cy="250.0" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.64</title></circle>
+<circle class="ink" cx="732.5" cy="221.9" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.88</title></circle>
+<circle class="ink" cx="745.0" cy="211.4" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.99</title></circle>
+<circle class="ink" cx="757.5" cy="222.2" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 0.87</title></circle>
+<circle class="ink" cx="795.0" cy="207.4" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.04</title></circle>
+<circle class="ink" cx="807.5" cy="202.0" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.10</title></circle>
+<circle class="ink" cx="870.0" cy="193.9" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.21</title></circle>
+<circle class="ink" cx="882.5" cy="187.3" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.30</title></circle>
+<circle class="ink" cx="920.0" cy="181.3" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.40</title></circle>
+<circle class="ink" cx="995.0" cy="181.2" r="4.5" fill="none" stroke-width="1.5"><title>copies changes: PC / M1 = 1.40</title></circle>
 </svg>

@@ -2,13 +2,13 @@
 
 <p align="center"><img src="docs/cuda-metal.png" width="450"></p>
 
-**Keeping one state in sync between a CPU and a GPU costs per operation, not per byte.** On a PC with an RTX 3090, the most scattered workload in this benchmark fell from 287 ms to 26 ms per frame once two operations were removed. The first was one copy call per changed range; the second was the sort that builds the list of those ranges. The same two steps took an Apple M1 from 160 ms to 46 ms. Its unified memory needs 38 ms on that workload without copying at all.
+**For scattered small updates, keeping one state in sync between a CPU and a GPU costs per operation more than per byte.** On a PC with an RTX 3090, the most scattered workload in this benchmark fell from 287 ms to 26 ms per frame once two operations were removed. The first was one copy call per changed range; the second was the sort that builds the list of those ranges. The same two steps took an Apple M1 from 160 ms to 46 ms. Its unified memory needs 38 ms on that workload without copying at all.
 
-Unified memory still wins where the PC copies the whole state every exchange and both wait for each exchange: across 43 matched comparisons the M1 was faster in 37, tied in five and lost one. Once the CPU knows what it wrote and keeps several exchanges in flight, the PC led in every case measured, including the rows where the M1 had led. A PC that copies only what changed, cheaply, wins wherever the CPU touches less than about the whole state per exchange (with a blocking wait; about half to two thirds of it with a spinning wait).
+Unified memory still wins where the PC copies the whole state every exchange and both wait for each exchange: across 43 matched comparisons the M1 was faster in 35, tied in seven and lost one (medians of three runs on each machine). Once the CPU knows what it wrote and keeps several exchanges in flight, the PC led in every case measured, including the rows where the M1 had led. A PC that copies only what changed, cheaply, wins wherever the CPU touches less than about the whole state per exchange (with a blocking wait; about half to two thirds of it with a spinning wait).
 
 ## The story in one workload
 
-32 MB of state. Each exchange the CPU issues 256-byte writes totalling 90% of the state, about 126,000 ranges per frame. Four exchanges per frame, and the whole state goes back to the CPU. Frame time:
+32 MB of state. Each exchange the CPU issues 256-byte writes totalling 90% of the state; writes can land on the same slot, so about 59% of the bytes change. That makes about 126,000 ranges per frame. Four exchanges per frame, and the whole state goes back to the CPU. Frame time:
 
 | Step | What it removed | PC, RTX 3090 | M1, private copy |
 |---|---|---:|---:|
@@ -31,9 +31,9 @@ Before these steps, two fixes went into the benchmark itself, not into the probl
 
 <p align="center"><img src="docs/figures/crossover.svg" width="900"></p>
 
-Each panel shows the same 12 combinations of CPU writes and readback, with eight exchanges per frame.
+Each panel shows the same 12 combinations of CPU writes and readback, with eight exchanges per frame. Every dot is the median of three runs on each machine.
 - **Black dots:** the M1 against a PC that uploads and downloads all 32 MB each time. That PC loses or ties in every case.
-- **Hollow dots:** a PC that uploads only the changed ranges and downloads the requested prefix. It wins eight, ties three and loses one with a blocking wait, and four of each with a spinning wait.
+- **Hollow dots:** a PC that uploads only the changed ranges and downloads the requested prefix. It wins nine, ties two and loses one with a blocking wait, and wins five, ties two and loses five with a spinning wait.
 
 How the CPU waits matters on the M1: a sleeping thread wakes up ~0.4-0.5 ms later after every exchange. [Results by strategy](docs/summary.md#1-how-the-transfer-strategy-changes-frame-time)
 
@@ -43,7 +43,7 @@ How the CPU waits matters on the M1: a sleeping thread wakes up ~0.4-0.5 ms late
 
 Each of these was measured on both machines where it applies; the link has the numbers. They are here so they need not be explored again.
 
-- **Copying the whole state both ways.** It loses to the M1 in 37 of 43 comparisons. This is where PCIe bandwidth shows most: a 64 MB round trip costs ~2.6 ms per exchange. [Summary](docs/summary.md#1-how-the-transfer-strategy-changes-frame-time)
+- **Copying the whole state both ways.** It loses to the M1 in 35 of 43 comparisons and ties in seven. This is where PCIe bandwidth shows most: a 64 MB round trip costs ~2.6 ms per exchange. [Summary](docs/summary.md#1-how-the-transfer-strategy-changes-frame-time)
 - **Letting the GPU read host memory over PCIe (zero-copy).** It ties only when the GPU passes over the data once per exchange. At 4 MB and up it loses to a copy into VRAM from the first extra read (chart below). With rounds in flight it crosses PCIe twice and is the slowest PC variant. [Summary](docs/summary.md#3-read-data-in-place-or-copy-it-first)
 
   <p align="center"><img src="docs/figures/gpureads.svg" width="900"></p>
