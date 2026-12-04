@@ -6,7 +6,10 @@
   diag.py mem     CPU phase: host memory kind x preceding op -> results/diag-mem-<stamp>.csv
   diag.py gpu     integrate / streaming bandwidth, VRAM vs mapped host memory
                                                              -> results/diag-gpu-<stamp>.csv
-  diag.py all     build + cpu + mem + gpu
+  diag.py rebar   CPU writes/reads of CPU-visible VRAM (Resizable BAR, via Vulkan) vs host
+                  memory, HMAB mutate on both, and the upload C spans needs instead
+                                                             -> results/diag-rebar-<stamp>.csv
+  diag.py all     build + cpu + mem + gpu + pattern + sched + rebar
 
 On Windows run it through `build.ps1 -Action diag` (or `make diag`), which loads vcvars.
 Do not run it next to a sweep: both measure the same machine.
@@ -26,6 +29,7 @@ import hmab  # noqa: E402  (metadata helper, paths)
 ROOT = hmab.ROOT
 OUT = ROOT / 'build' / 'diag'
 COMMON = ROOT.parent / 'common'
+VULKAN = ROOT.parent / 'third_party' / 'vulkan-headers' / 'include'
 EXE = '.exe' if os.name == 'nt' else ''
 ARCH = os.environ.get('ARCH', '86')
 
@@ -83,6 +87,9 @@ def build():
     nvcc_host = '-Xcompiler=' + ','.join(flags['msvc'])
     sh(['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, nvcc_host, '-x', 'cu', src, '-o', OUT / f'cpu_bench-nvcc{EXE}'])
     sh(['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, nvcc_host, ROOT / 'diag' / 'zc.cu', '-o', OUT / f'zc{EXE}'])
+    # rebar: Vulkan headers vendored, loader opened at run time; the CPU phase is built by cl here.
+    sh(['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, f'-I{ROOT / "src"}', '-isystem', VULKAN, nvcc_host,
+        ROOT / 'diag' / 'rebar.cu', ROOT / 'src' / 'cpu_phase.cpp', '-o', OUT / f'rebar{EXE}'])
     for name, extra in [('msvc', []), ('msvc-avx2', ['/arch:AVX2'])]:
         sh(['cl', '/nologo', '/std:c++17', *flags['msvc'], *extra, inc, src,
             f'/Fe{OUT / f"cpu_bench-{name}{EXE}"}', f'/Fo{OUT}\\'])
@@ -206,6 +213,22 @@ def pattern():
           'halves; rmw_staged moves each block\'s particles as contiguous float4 via shared memory), VRAM vs mapped.')
 
 
+def rebar():
+    exe = OUT / f'rebar{EXE}'
+    if not exe.is_file():
+        sys.exit('no rebar binary; run diag.py build first')
+    rows = rows_of([exe, '--header'])
+    for r in rows:
+        print(f"  {r['test']:8} {r['mem']:9} {r['workload']:14} {r['threads']:>2} thr  {float(r['mb']):8.3f} MB  "
+              f"{float(r['ms_med']):10.4f} ms  {float(r['gbps']):7.2f} GB/s", flush=True)
+    write('rebar', rows, 'rebar (step 3d): CPU access to CPU-visible VRAM (Vulkan DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT, '
+          'mapped write-combined; mem=rebar) vs pinned and pageable host memory; medians. write/read/read_nt: 16-byte '
+          'sequential stores/loads/MOVNTDQA split over threads (reads of rebar over 1 MB only); count: hmab_cpu_count; '
+          'mutate: one hmab_cpu_mutate round on a 32 MB state (mb = bytes written; cpu_phase.cpp built by cl, not clang-cl); '
+          'upload: the merged spans of one round copied pinned -> VRAM (cudaMemcpyAsync each + sync); copy: 64 MB in one copy. '
+          'gbps = mb * 2^20 / time.')
+
+
 # Real hmab runs where scheduling could matter: long blocking waits (D, 1 dispatch),
 # the largest CPU-phase gap (crossover dirty 0.5, readback 0) and ab C full.
 SCHED_CASES = {
@@ -259,7 +282,7 @@ def sched():
 if __name__ == '__main__':
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'all'
     steps = {'build': [build], 'cpu': [cpu], 'mem': [mem], 'gpu': [gpu], 'pattern': [pattern], 'sched': [sched],
-             'all': [build, cpu, mem, gpu, pattern, sched]}
+             'rebar': [rebar], 'all': [build, cpu, mem, gpu, pattern, sched, rebar]}
     if cmd not in steps:
         sys.exit(__doc__)
     for step in steps[cmd]:

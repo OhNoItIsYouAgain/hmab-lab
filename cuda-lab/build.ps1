@@ -9,7 +9,7 @@ param(
     [int]$Warmup = 10,
     [ValidateSet('block','spin')]
     [string]$Wait = 'block',
-    [ValidateSet('all','build','cpu','mem','gpu','pattern','sched')]
+    [ValidateSet('all','build','cpu','mem','gpu','pattern','sched','rebar')]
     [string]$Step = 'all',
     # Host compiler of the CPU phase in the binary that run/check/sweep/help use:
     # clang = build\hmab.exe (main), msvc = build\hmab-msvc.exe (reference). Both are always built.

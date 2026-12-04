@@ -5,7 +5,7 @@ FRAMES ?= 60
 WARMUP ?= 10
 # CPU wait for the GPU in sweeps: block | spin
 WAIT ?= block
-# diag step: all | build | cpu | mem | gpu | pattern | sched
+# diag step: all | build | cpu | mem | gpu | pattern | sched | rebar
 STEP ?= all
 # Host compiler of the CPU phase (Windows): clang = hmab.exe (main), msvc = hmab-msvc.exe (reference)
 CPU_BUILD ?= clang
@@ -30,7 +30,7 @@ sweep:
 	$(PS) -Action sweep -Preset $(PRESET) -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT) -CpuBuild $(CPU_BUILD)
 sweep-all:
 	$(PS) -Action sweep-all -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT) -CpuBuild $(CPU_BUILD)
-# Step 0 diagnosis (CPU phase, memory kinds, zero-copy bandwidth): make diag [STEP=cpu]
+# Diagnosis (CPU phase, memory kinds, zero-copy bandwidth, CPU access to ReBAR VRAM): make diag [STEP=cpu]
 diag:
 	$(PS) -Action diag -Step $(STEP)
 help:
