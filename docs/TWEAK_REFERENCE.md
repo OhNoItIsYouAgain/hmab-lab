@@ -24,7 +24,7 @@ These are the documents to give an agent as context before it audits or refactor
    - Problem: many small submissions cost driver time on the CPU.
    - Check: record command lists on several threads, but submit them in as few calls per frame as possible (a dozen large lists rather than hundreds of small ones).
    - HMAB, related:
-     - The M1 pays a fixed ~0.3-0.4 ms per CPU-GPU exchange, and rounds in flight remove most of it: 1 MB / 32 exchanges from 14.2 to 2.0 ms per frame ([findings_0412_1540.md on branch `proto/inflight`](https://github.com/OhNoItIsYouAgain/hmab-lab/blob/proto/inflight/docs/work/findings_0412_1540.md)).
+     - The M1 pays a fixed ~0.3-0.4 ms per CPU-GPU exchange, and rounds in flight remove most of it: 1 MB / 32 exchanges from 14.2 to 2.0 ms per frame ([findings_0412_1540.md](work/findings_0412_1540.md)).
      - Dispatch count is a cost of its own ([findings.md, H7](findings.md#h7-dispatch-count-is-its-own-cost-axis-short-gpu-bursts-pay-more-on-m1)).
      - DirectDough's emulator spends ~4.4 ms of submit-thread time per 1,000 draws.
 4. **Shader register pressure and FP16.**
