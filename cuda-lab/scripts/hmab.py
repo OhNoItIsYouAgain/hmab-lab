@@ -33,6 +33,8 @@ VARIANTS = {
     "D zerocopy": ["--variant", "zerocopy"],
     "E gpu": ["--variant", "gpu"],
 }
+# Windows only; kept out of VARIANTS so that the shared preset grids stay equal across labs.
+WRITEWATCH = ["--variant", "dual", "--upload", "pages", "--download", "full", "--track", "writewatch"]
 
 CHECK_CASES = [
     ["--dirty", "0.2", "--span", "256", "--readback", "1.0"],
@@ -47,7 +49,7 @@ def run(args):
     if out.returncode != 0:
         sys.exit(f"hmab {' '.join(args)} failed:\n{out.stderr}")
     rows = list(csv.DictReader(io.StringIO(out.stdout)))
-    if len(rows) != 1 or len(rows[0]) != 28 or None in rows[0] or None in rows[0].values():
+    if len(rows) != 1 or len(rows[0]) != 29 or None in rows[0] or None in rows[0].values():
         sys.exit(f"invalid CSV from hmab: {out.stdout!r}")
     row = rows[0]
     for column in COLUMNS:
@@ -80,6 +82,23 @@ def check():
     ok = set(spin.values()) == {seen[" ".join(case)]}
     failed |= not ok
     print(f"{'OK  ' if ok else 'FAIL'} --wait spin, {' '.join(case)}: {sorted(set(spin.values()))}", flush=True)
+    # The number of CPU writer threads must not change the state or the write-fault count.
+    for threads in ("2", "4"):
+        rows = {name: run(base + case + v + ["--threads", threads]) for name, v in VARIANTS.items()}
+        faults1 = run(base + case + VARIANTS["C dual mprotect"])["faults"]
+        ok = {r["checksum"] for r in rows.values()} == {seen[" ".join(case)]} and rows["C dual mprotect"]["faults"] == faults1
+        failed |= not ok
+        print(f"{'OK  ' if ok else 'FAIL'} --threads {threads}, {' '.join(case)}: "
+              f"{sorted({r['checksum'] for r in rows.values()})}, mprotect faults {rows['C dual mprotect']['faults']} (1 thread: {faults1})", flush=True)
+    # GetWriteWatch tracking (Windows only) must find the same pages as the write faults.
+    if os.name == 'nt':
+        for threads in ("1", "4"):
+            ww = run(base + case + WRITEWATCH + ["--threads", threads])
+            mp = run(base + case + VARIANTS["C dual mprotect"] + ["--threads", threads])
+            ok = ww["checksum"] == seen[" ".join(case)] and ww["up_mb"] == mp["up_mb"] and ww["copy_cmds"] == mp["copy_cmds"]
+            failed |= not ok
+            print(f"{'OK  ' if ok else 'FAIL'} --track writewatch --threads {threads}: {ww['checksum']}, "
+                  f"up {ww['up_mb']} MB / {ww['copy_cmds']} copies (mprotect: {mp['up_mb']} / {mp['copy_cmds']})", flush=True)
     # Tail page, spans crossing logical tracking pages, empty/full readback,
     # duplicate spans and a dispatch partition that does not divide the state.
     extra = [
@@ -175,6 +194,12 @@ MAIN = ["D zerocopy", "C dual full", "C dual spans", "E gpu"]
 BLOCKFILL_DIRTY = ["0.01", "0.02", "0.05", "0.1", "0.2", "0.35", "0.5", "0.75", "0.9"]
 BLOCKFILL_COMMON = ["--state-mb", "32", "--rounds", "4", "--page", "65536", "--readback", "0"]
 
+# DirectDough's question 3: dirty page tracking with 1 vs several CPU writer threads (64 KiB
+# blocks as in his emulator; small scattered writes into a large buffer). soft = from the slot
+# list, mprotect = write faults (Windows: VirtualProtect), writewatch = GetWriteWatch (PC only).
+TRACKING_COMMON = ["--state-mb", "64", "--rounds", "4", "--page", "65536", "--readback", "0"]
+TRACKING_GRID = [(span, d, t) for span in ["256", "4096"] for d in ["0.02", "0.2"] for t in ["1", "2", "4", "8"]]
+
 PRESETS = {
     # Same workload as Metal ab, covering C/D/E and all dual copy policies.
     "ab": [(n, ["--state-mb", "64", "--rounds", "8"] + v) for n, v in VARIANTS.items()],
@@ -200,6 +225,10 @@ PRESETS = {
                                ("C pages 64K", ["--variant", "dual", "--upload", "pages", "--download", "full"]),
                                ("D zerocopy", VARIANTS["D zerocopy"]),
                                ("E gpu", VARIANTS["E gpu"])]],
+    "tracking": [(n, TRACKING_COMMON + ["--span", span, "--dirty", d, "--threads", t] + v)
+                 for span, d, t in TRACKING_GRID
+                 for n, v in [("C pages soft", VARIANTS["C dual pages"]), ("C pages mprotect", VARIANTS["C dual mprotect"])]
+                 + ([("C pages writewatch", WRITEWATCH)] if os.name == "nt" else [])],
 }
 
 COLUMNS = ["frame_ms_med", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms", "up_mb", "down_mb", "copy_cmds", "faults"]

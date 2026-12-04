@@ -8,6 +8,7 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -22,6 +23,7 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 
+#include "hmab_pool.h"
 #include "hmab_spec.h"
 
 struct Particle {
@@ -59,6 +61,7 @@ struct Config {
     double readback = 1.0;
     size_t page = 16384;
     int dispatches = 1;
+    int threads = 1;
     int frames = 60;
     int warmup = 10;
     bool csv = false;
@@ -74,6 +77,7 @@ struct Shape {
     size_t bytes;
     uint32_t spans;     // spans written per round
     uint32_t readback;  // readback prefix in particles
+    uint32_t align_slots;  // thread ranges start on tracking page boundaries
 };
 
 struct FrameStats {
@@ -113,6 +117,8 @@ static void usage() {
         "  --readback F             fraction of state the CPU reads back per round, 0..1 (default 1)\n"
         "  --dispatches N           GPU dispatches the integration is split into (default 1)\n"
         "  --frames N --warmup N    measured and warmup frames (default 60, 10)\n"
+        "  --threads N              CPU threads writing the spans, each its own page-aligned\n"
+        "                           slot range; the state does not depend on N (default 1)\n"
         "  --wait block|spin        CPU wait for the GPU: sleep in waitUntilCompleted, or poll the\n"
         "                           command buffer status like a game render thread (default block)\n"
         "dual only:\n"
@@ -154,6 +160,7 @@ static Config parse_args(int argc, char** argv) {
         else if (a == "--readback") c.readback = atof(val());
         else if (a == "--page") c.page = strtoull(val(), nullptr, 10);
         else if (a == "--dispatches") c.dispatches = atoi(val());
+        else if (a == "--threads") c.threads = atoi(val());
         else if (a == "--frames") c.frames = atoi(val());
         else if (a == "--warmup") c.warmup = atoi(val());
         else if (a == "--csv") c.csv = true;
@@ -167,6 +174,7 @@ static Config parse_args(int argc, char** argv) {
     if (c.dirty < 0 || c.dirty > 1) die("--dirty must be in 0..1");
     if (c.readback < 0 || c.readback > 1) die("--readback must be in 0..1");
     if (c.rounds < 1 || c.frames < 1 || c.warmup < 0 || c.work < 0 || c.dispatches < 1) die("rounds, frames, dispatches >= 1; warmup, work >= 0");
+    if (c.threads < 1 || c.threads > 64) die("--threads must be in 1..64");
     if (c.page < os_page || c.page % os_page) die("--page must be a multiple of the OS page (%zu)", os_page);
     if (c.variant == Variant::Dual) {
         // A full or page-granular upload copies bytes the CPU did not write; they
@@ -186,6 +194,7 @@ static Shape make_shape(const Config& c) {
     s.bytes = (size_t)s.particles * HMAB_PARTICLE_BYTES;
     s.spans = (uint32_t)llround(c.dirty * s.slots);
     s.readback = (uint32_t)llround(c.readback * s.particles);
+    s.align_slots = hmab_align_slots(c.span, c.page);
     if ((uint32_t)c.dispatches > s.particles) die("--dispatches exceeds particle count");
     return s;
 }
@@ -200,12 +209,13 @@ static void cpu_init(Particle* st, uint32_t n) {
         }
 }
 
-static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, std::vector<uint32_t>& slots) {
+// Spans of (f, r) whose slot lies in [lo, hi); slots[i] is written for those spans only.
+static void cpu_mutate_range(Particle* st, const Shape& sh, uint32_t f, uint32_t r, uint32_t* slots, uint32_t lo, uint32_t hi) {
     uint32_t seed[8];
     for (uint32_t k = 0; k < 8; ++k) seed[k] = hmab_spawn_seed(f, r, k);
-    slots.resize(sh.spans);
     for (uint32_t i = 0; i < sh.spans; ++i) {
         uint32_t slot = hmab_slot(f, r, i, sh.slots);
+        if (slot < lo || slot >= hi) continue;
         slots[i] = slot;
         uint32_t p0 = slot * sh.span_particles;
         for (uint32_t j = 0; j < sh.span_particles; ++j) {
@@ -216,6 +226,16 @@ static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, st
             }
         }
     }
+}
+
+static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, std::vector<uint32_t>& slots, HmabPool& pool) {
+    slots.resize(sh.spans);
+    uint32_t* out = slots.data();
+    pool.run([&](unsigned t) {
+        uint32_t lo, hi;
+        hmab_part_range(t, pool.size(), sh.slots, sh.align_slots, &lo, &hi);
+        cpu_mutate_range(st, sh, f, r, out, lo, hi);
+    });
 }
 
 static uint32_t cpu_count(const Particle* st, uint32_t n) {
@@ -237,7 +257,7 @@ static uint8_t* g_track_base = nullptr;
 static size_t g_track_len = 0;
 static size_t g_track_page = 0;
 static uint8_t* g_dirty_pages = nullptr;
-static volatile uint64_t g_faults = 0;
+static std::atomic<uint64_t> g_faults{0};  // written by every CPU thread's faults
 static struct sigaction g_prev_segv, g_prev_bus;
 
 static void on_write_fault(int sig, siginfo_t* si, void* uc) {
@@ -246,7 +266,7 @@ static void on_write_fault(int sig, siginfo_t* si, void* uc) {
         size_t pg = (size_t)(a - g_track_base) / g_track_page;
         g_dirty_pages[pg] = 1;
         mprotect(g_track_base + pg * g_track_page, g_track_page, PROT_READ | PROT_WRITE);
-        g_faults = g_faults + 1;
+        g_faults.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     struct sigaction* prev = sig == SIGBUS ? &g_prev_bus : &g_prev_segv;
@@ -378,6 +398,7 @@ struct Run {
     std::vector<uint32_t> slots;
     std::vector<Range> ranges;
     std::vector<uint8_t> page_bits;
+    HmabPool pool;
 
     // uma: one shared buffer
     id<MTLBuffer> shared = nil;
@@ -388,7 +409,7 @@ struct Run {
     // gpu: private state + per-round counters
     id<MTLBuffer> counters = nil;
 
-    Run(const Config& c_, const Shape& sh_, Gpu& g_) : c(c_), sh(sh_), g(g_) {}
+    Run(const Config& c_, const Shape& sh_, Gpu& g_) : c(c_), sh(sh_), g(g_), pool((unsigned)c_.threads) {}
 
     void setup() {
         id<MTLBuffer> staging = [g.device newBufferWithLength:sh.bytes options:MTLResourceStorageModeShared];
@@ -440,7 +461,7 @@ struct Run {
     void uma_round(uint32_t f, uint32_t r, FrameStats& s) {
         auto t = Clock::now();
         Particle* st = (Particle*)shared.contents;
-        cpu_mutate(st, sh, f, r, slots);
+        cpu_mutate(st, sh, f, r, slots, pool);
         uint32_t count = cpu_count(st, sh.readback);
         s.cpu_ms += ms_since(t);
 
@@ -498,7 +519,7 @@ struct Run {
         uint64_t faults0 = g_faults;
         auto t = Clock::now();
         Particle* st = (Particle*)host_mem;
-        cpu_mutate(st, sh, f, r, slots);
+        cpu_mutate(st, sh, f, r, slots, pool);
         uint32_t count = cpu_count(st, sh.readback);
         s.cpu_ms += ms_since(t);
         s.faults += (double)(g_faults - faults0);
@@ -627,16 +648,16 @@ int main(int argc, char** argv) {
 
         if (c.csv) {
             if (c.csv_header)
-                printf("chip,variant,upload,download,track,wait,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
+                printf("chip,variant,upload,download,track,wait,threads,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
                        "frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum\n");
-            printf("%s,%s,%s,%s,%s,%s,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
-                   chip_name().c_str(), kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], (double)sh.bytes / kMB, c.rounds, c.work,
+            printf("%s,%s,%s,%s,%s,%s,%d,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
+                   chip_name().c_str(), kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, (double)sh.bytes / kMB, c.rounds, c.work,
                    c.dirty, c.span, c.readback, c.page, c.dispatches, c.frames, med, p95, 1000.0 / med, m.cpu_ms / n,
                    m.track_ms / n, m.encode_ms / n, m.wait_ms / n, m.gpu_ms / n, m.up_bytes / n / kMB, m.down_bytes / n / kMB,
                    m.copy_cmds / n, m.faults / n, (unsigned long long)sum);
         } else {
-            printf("HMAB metal-lab  %s  %s  variant=%s upload=%s download=%s track=%s wait=%s\n", chip_name().c_str(),
-                   g.device.name.UTF8String, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait]);
+            printf("HMAB metal-lab  %s  %s  variant=%s upload=%s download=%s track=%s wait=%s threads=%d\n", chip_name().c_str(),
+                   g.device.name.UTF8String, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads);
             printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
                    (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);
             printf("frame    median %.3f ms  p95 %.3f ms  (%.1f fps, %d frames)\n", med, p95, 1000.0 / med, c.frames);

@@ -70,6 +70,14 @@ def check():
     ok = set(spin.values()) == {seen[" ".join(case)]}
     failed |= not ok
     print(f"{'OK  ' if ok else 'FAIL'} --wait spin, {' '.join(case)}: {sorted(set(spin.values()))}")
+    # The number of CPU writer threads must not change the state or the write-fault count.
+    for threads in ("2", "4"):
+        rows = {name: run(base + case + v + ["--threads", threads]) for name, v in VARIANTS.items()}
+        faults1 = run(base + case + VARIANTS["B dual mprotect"])["faults"]
+        ok = {r["checksum"] for r in rows.values()} == {seen[" ".join(case)]} and rows["B dual mprotect"]["faults"] == faults1
+        failed |= not ok
+        print(f"{'OK  ' if ok else 'FAIL'} --threads {threads}, {' '.join(case)}: "
+              f"{sorted({r['checksum'] for r in rows.values()})}, mprotect faults {rows['B dual mprotect']['faults']} (1 thread: {faults1})")
     sys.exit(1 if failed else 0)
 
 
@@ -83,6 +91,12 @@ MAIN = ["A uma", "B dual full", "B dual spans", "E gpu"]
 # of every block. Both copy policies download the full state, so they differ only in the upload.
 BLOCKFILL_DIRTY = ["0.01", "0.02", "0.05", "0.1", "0.2", "0.35", "0.5", "0.75", "0.9"]
 BLOCKFILL_COMMON = ["--state-mb", "32", "--rounds", "4", "--page", "65536", "--readback", "0"]
+
+# DirectDough's question 3: dirty page tracking with 1 vs several CPU writer threads (64 KiB
+# blocks as in his emulator; small scattered writes into a large buffer). soft = from the slot
+# list, mprotect = write faults (Windows: VirtualProtect), writewatch = GetWriteWatch (PC only).
+TRACKING_COMMON = ["--state-mb", "64", "--rounds", "4", "--page", "65536", "--readback", "0"]
+TRACKING_GRID = [(span, d, t) for span in ["256", "4096"] for d in ["0.02", "0.2"] for t in ["1", "2", "4", "8"]]
 
 PRESETS = {
     # A vs B on one machine: the cost of keeping two copies, every policy.
@@ -111,6 +125,9 @@ PRESETS = {
                                ("B spans dl-full", ["--variant", "dual", "--upload", "spans", "--download", "full"]),
                                ("B pages 64K", ["--variant", "dual", "--upload", "pages", "--download", "full"]),
                                ("E gpu", VARIANTS["E gpu"])]],
+    "tracking": [(n, TRACKING_COMMON + ["--span", span, "--dirty", d, "--threads", t] + v)
+                 for span, d, t in TRACKING_GRID
+                 for n, v in [("B pages soft", VARIANTS["B dual pages"]), ("B pages mprotect", VARIANTS["B dual mprotect"])]],
 }
 
 COLUMNS = ["frame_ms_med", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms", "up_mb", "down_mb", "copy_cmds", "faults"]

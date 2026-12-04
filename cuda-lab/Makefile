@@ -9,7 +9,7 @@ WAIT ?= block
 STEP ?= all
 # Host compiler of the CPU phase (Windows): clang = hmab.exe (main), msvc = hmab-msvc.exe (reference)
 CPU_BUILD ?= clang
-PRESETS := ab rounds state recomp dispatches crossover latency blockfill
+PRESETS := ab rounds state recomp dispatches crossover latency blockfill tracking
 
 .PHONY: all run check sweep sweep-all diag help clean
 
@@ -49,7 +49,7 @@ BIN := build/hmab
 all: $(BIN)
 $(BIN): src/main.cu src/cpu_phase.cpp src/cpu_phase.h ../common/hmab_spec.h
 	mkdir -p build
-	$(NVCC) -std=c++17 -O2 --fmad=false -arch=sm_$(ARCH) -I../common -Isrc src/main.cu src/cpu_phase.cpp -o $@
+	$(NVCC) -std=c++17 -O2 --fmad=false -arch=sm_$(ARCH) -I../common -Isrc src/main.cu src/cpu_phase.cpp -o $@ -lpthread
 run: all
 	$(BIN) $(ARGS)
 check: all

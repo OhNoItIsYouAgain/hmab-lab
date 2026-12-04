@@ -1,6 +1,7 @@
 // Step 0b diagnosis: why the HMAB CPU phase runs slower inside metal-lab (hmab,
-// variant uma) than the same code alone (cpu_bench). cpu_init / cpu_mutate /
-// cpu_count / fnv1a are copied verbatim from src/main.mm. Each --mode changes one
+// variant uma) than the same code alone (cpu_bench). cpu_init / cpu_mutate_range /
+// cpu_count / fnv1a are copied verbatim from src/main.mm (cpu_mutate here is its
+// --threads 1 form). Each --mode changes one
 // variable around that code:
 //   malloc          aligned_alloc memory, rounds back to back (= cpu_bench)
 //   malloc-sleep    as malloc, the thread sleeps --gap-us between rounds
@@ -47,12 +48,13 @@ static void cpu_init(Particle* st, uint32_t n) {
         }
 }
 
-static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, std::vector<uint32_t>& slots) {
+// Spans of (f, r) whose slot lies in [lo, hi); slots[i] is written for those spans only.
+static void cpu_mutate_range(Particle* st, const Shape& sh, uint32_t f, uint32_t r, uint32_t* slots, uint32_t lo, uint32_t hi) {
     uint32_t seed[8];
     for (uint32_t k = 0; k < 8; ++k) seed[k] = hmab_spawn_seed(f, r, k);
-    slots.resize(sh.spans);
     for (uint32_t i = 0; i < sh.spans; ++i) {
         uint32_t slot = hmab_slot(f, r, i, sh.slots);
+        if (slot < lo || slot >= hi) continue;
         slots[i] = slot;
         uint32_t p0 = slot * sh.span_particles;
         for (uint32_t j = 0; j < sh.span_particles; ++j) {
@@ -63,6 +65,11 @@ static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, st
             }
         }
     }
+}
+
+static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, std::vector<uint32_t>& slots) {
+    slots.resize(sh.spans);
+    cpu_mutate_range(st, sh, f, r, slots.data(), 0, sh.slots);  // = hmab --threads 1
 }
 
 static uint32_t cpu_count(const Particle* st, uint32_t n) {
