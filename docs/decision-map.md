@@ -43,7 +43,11 @@ Answer the questions in order.
   - one GPU pass per exchange and fewer than 4,000 dispatches: zero-copy;
   - otherwise a full copy both ways.
 
-  Zero-copy here means CUDA's mapped pinned memory. Through Vulkan on the same driver, shader stores into CPU-cached host memory ran ~40x slower, so the choice depends on the API ([findings_0412_2105](work/findings_0412_2105.md), finding 3).
+  Zero-copy here means CUDA's mapped pinned memory. Through Vulkan on the same driver it does not pay:
+  - shader stores into CPU-cached host memory ran ~40x slower ([findings_0412_2105](work/findings_0412_2105.md), finding 3);
+  - on the uncached type the GPU took 2.5-3.0x CUDA's time on the `blockfill` grid, even with nothing read back. There, copying won all 18 workloads in Vulkan, while zero-copy won 14 of 18 in CUDA ([findings_0412_2135](work/findings_0412_2135.md)).
+
+  So on Vulkan, 2c is a copy.
 
   Within these two options the rule matched 24 of 24 workloads with a blocking wait and 18 of 18 with a spinning wait. The threshold of 4,000 dispatches comes from the same grid. This is the class where unified memory wins most: against the M1, the faster of the two gives 15 / 23 / 5 (M1 / tie / PC; [summary, section 1](summary.md#1-how-the-transfer-strategy-changes-frame-time)).
 
