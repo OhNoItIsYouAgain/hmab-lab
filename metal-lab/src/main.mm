@@ -62,6 +62,7 @@ struct Config {
     size_t page = 16384;
     int dispatches = 1;
     int threads = 1;
+    int gpu_reads = 1;
     int frames = 60;
     int warmup = 10;
     bool csv = false;
@@ -117,6 +118,8 @@ static void usage() {
         "  --readback F             fraction of state the CPU reads back per round, 0..1 (default 1)\n"
         "  --dispatches N           GPU dispatches the integration is split into (default 1)\n"
         "  --frames N --warmup N    measured and warmup frames (default 60, 10)\n"
+        "  --gpu-reads N            GPU passes over the whole state per round: N-1 read-only\n"
+        "                           passes before the integrate pass; the state does not depend on N (default 1)\n"
         "  --threads N              CPU threads writing the spans, each its own page-aligned\n"
         "                           slot range; the state does not depend on N (default 1)\n"
         "  --wait block|spin        CPU wait for the GPU: sleep in waitUntilCompleted, or poll the\n"
@@ -161,6 +164,7 @@ static Config parse_args(int argc, char** argv) {
         else if (a == "--page") c.page = strtoull(val(), nullptr, 10);
         else if (a == "--dispatches") c.dispatches = atoi(val());
         else if (a == "--threads") c.threads = atoi(val());
+        else if (a == "--gpu-reads") c.gpu_reads = atoi(val());
         else if (a == "--frames") c.frames = atoi(val());
         else if (a == "--warmup") c.warmup = atoi(val());
         else if (a == "--csv") c.csv = true;
@@ -175,6 +179,7 @@ static Config parse_args(int argc, char** argv) {
     if (c.readback < 0 || c.readback > 1) die("--readback must be in 0..1");
     if (c.rounds < 1 || c.frames < 1 || c.warmup < 0 || c.work < 0 || c.dispatches < 1) die("rounds, frames, dispatches >= 1; warmup, work >= 0");
     if (c.threads < 1 || c.threads > 64) die("--threads must be in 1..64");
+    if (c.gpu_reads < 1 || c.gpu_reads > 256) die("--gpu-reads must be in 1..256");
     if (c.page < os_page || c.page % os_page) die("--page must be a multiple of the OS page (%zu)", os_page);
     if (c.variant == Variant::Dual) {
         // A full or page-granular upload copies bytes the CPU did not write; they
@@ -306,7 +311,7 @@ static void page_runs(const std::vector<uint8_t>& bits, size_t page, size_t limi
 struct Gpu {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLComputePipelineState> integrate, spawn, count;
+    id<MTLComputePipelineState> integrate, spawn, count, reads;
 };
 
 static std::string default_metallib() {
@@ -338,6 +343,7 @@ static Gpu make_gpu(const Config& c) {
     g.integrate = make_pipeline(g.device, lib, @"integrate");
     g.spawn = make_pipeline(g.device, lib, @"spawn");
     g.count = make_pipeline(g.device, lib, @"count_positive");
+    g.reads = make_pipeline(g.device, lib, @"read_pass");
     return g;
 }
 
@@ -357,6 +363,17 @@ static void encode_integrate(id<MTLComputeCommandEncoder> enc, const Gpu& g, id<
         [enc setBytes:&prm length:sizeof(prm) atIndex:2];
         dispatch(enc, g.integrate, hi - lo);
     }
+}
+
+// --gpu-reads N: N-1 read-only passes over the state; the integrate pass is the N-th.
+static void encode_reads(id<MTLComputeCommandEncoder> enc, const Gpu& g, id<MTLBuffer> state, id<MTLBuffer> out, const Shape& sh, const Config& c) {
+    if (c.gpu_reads <= 1) return;
+    uint32_t words = sh.particles * (HMAB_PARTICLE_BYTES / 16);
+    [enc setComputePipelineState:g.reads];
+    [enc setBuffer:state offset:0 atIndex:0];
+    [enc setBuffer:out offset:0 atIndex:1];
+    [enc setBytes:&words length:sizeof(words) atIndex:2];
+    for (int k = 1; k < c.gpu_reads; ++k) dispatch(enc, g.reads, words);
 }
 
 static double gpu_ms(id<MTLCommandBuffer> cb) {
@@ -408,10 +425,12 @@ struct Run {
     id<MTLBuffer> host = nil, priv = nil;
     // gpu: private state + per-round counters
     id<MTLBuffer> counters = nil;
+    id<MTLBuffer> read_out = nil;  // XOR of the --gpu-reads passes (keeps them from being optimized away)
 
     Run(const Config& c_, const Shape& sh_, Gpu& g_) : c(c_), sh(sh_), g(g_), pool((unsigned)c_.threads) {}
 
     void setup() {
+        read_out = [g.device newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> staging = [g.device newBufferWithLength:sh.bytes options:MTLResourceStorageModeShared];
         cpu_init((Particle*)staging.contents, sh.particles);
         switch (c.variant) {
@@ -468,6 +487,7 @@ struct Run {
         t = Clock::now();
         id<MTLCommandBuffer> cb = [g.queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        encode_reads(enc, g, shared, read_out, sh, c);
         [enc setBytes:&count length:sizeof(count) atIndex:1];
         encode_integrate(enc, g, shared, sh, c);
         [enc endEncoding];
@@ -537,6 +557,7 @@ struct Run {
             [b endEncoding];
         }
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        encode_reads(enc, g, priv, read_out, sh, c);
         [enc setBytes:&count length:sizeof(count) atIndex:1];
         encode_integrate(enc, g, priv, sh, c);
         [enc endEncoding];
@@ -580,6 +601,7 @@ struct Run {
                     [enc setBytes:&sh.readback length:sizeof(uint32_t) atIndex:2];
                     dispatch(enc, g.count, sh.readback);
                 }
+                encode_reads(enc, g, priv, read_out, sh, c);
                 [enc setBuffer:counters offset:sizeof(uint32_t) * r atIndex:1];
                 encode_integrate(enc, g, priv, sh, c);
                 [enc endEncoding];
@@ -648,16 +670,16 @@ int main(int argc, char** argv) {
 
         if (c.csv) {
             if (c.csv_header)
-                printf("chip,variant,upload,download,track,wait,threads,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
+                printf("chip,variant,upload,download,track,wait,threads,gpu_reads,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
                        "frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum\n");
-            printf("%s,%s,%s,%s,%s,%s,%d,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
-                   chip_name().c_str(), kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, (double)sh.bytes / kMB, c.rounds, c.work,
+            printf("%s,%s,%s,%s,%s,%s,%d,%d,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
+                   chip_name().c_str(), kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads, (double)sh.bytes / kMB, c.rounds, c.work,
                    c.dirty, c.span, c.readback, c.page, c.dispatches, c.frames, med, p95, 1000.0 / med, m.cpu_ms / n,
                    m.track_ms / n, m.encode_ms / n, m.wait_ms / n, m.gpu_ms / n, m.up_bytes / n / kMB, m.down_bytes / n / kMB,
                    m.copy_cmds / n, m.faults / n, (unsigned long long)sum);
         } else {
-            printf("HMAB metal-lab  %s  %s  variant=%s upload=%s download=%s track=%s wait=%s threads=%d\n", chip_name().c_str(),
-                   g.device.name.UTF8String, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads);
+            printf("HMAB metal-lab  %s  %s  variant=%s upload=%s download=%s track=%s wait=%s threads=%d gpu_reads=%d\n", chip_name().c_str(),
+                   g.device.name.UTF8String, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads);
             printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
                    (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);
             printf("frame    median %.3f ms  p95 %.3f ms  (%.1f fps, %d frames)\n", med, p95, 1000.0 / med, c.frames);

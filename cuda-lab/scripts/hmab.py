@@ -49,7 +49,7 @@ def run(args):
     if out.returncode != 0:
         sys.exit(f"hmab {' '.join(args)} failed:\n{out.stderr}")
     rows = list(csv.DictReader(io.StringIO(out.stdout)))
-    if len(rows) != 1 or len(rows[0]) != 29 or None in rows[0] or None in rows[0].values():
+    if len(rows) != 1 or len(rows[0]) != 30 or None in rows[0] or None in rows[0].values():
         sys.exit(f"invalid CSV from hmab: {out.stdout!r}")
     row = rows[0]
     for column in COLUMNS:
@@ -90,6 +90,11 @@ def check():
         failed |= not ok
         print(f"{'OK  ' if ok else 'FAIL'} --threads {threads}, {' '.join(case)}: "
               f"{sorted({r['checksum'] for r in rows.values()})}, mprotect faults {rows['C dual mprotect']['faults']} (1 thread: {faults1})", flush=True)
+    # Extra read-only GPU passes must not change the state.
+    reads = {name: run(base + case + v + ["--gpu-reads", "3"])["checksum"] for name, v in VARIANTS.items()}
+    ok = set(reads.values()) == {seen[" ".join(case)]}
+    failed |= not ok
+    print(f"{'OK  ' if ok else 'FAIL'} --gpu-reads 3, {' '.join(case)}: {sorted(set(reads.values()))}", flush=True)
     # GetWriteWatch tracking (Windows only) must find the same pages as the write faults.
     if os.name == 'nt':
         for threads in ("1", "4"):
@@ -200,6 +205,12 @@ BLOCKFILL_COMMON = ["--state-mb", "32", "--rounds", "4", "--page", "65536", "--r
 TRACKING_COMMON = ["--state-mb", "64", "--rounds", "4", "--page", "65536", "--readback", "0"]
 TRACKING_GRID = [(span, d, t) for span in ["256", "4096"] for d in ["0.02", "0.2"] for t in ["1", "2", "4", "8"]]
 
+# DirectDough's question 1: data the CPU rewrites every frame, read by the GPU N times per
+# frame. Zero-copy (D) pays a PCIe pass per read; copy-to-VRAM (C) pays the copy once and
+# reads VRAM. One round per frame, the whole state rewritten in 64 KiB spans, no readback.
+GPUREADS_COMMON = ["--rounds", "1", "--span", "65536", "--dirty", "1.0", "--readback", "0"]
+GPUREADS_GRID = [(mb, n) for mb in ["1", "4", "16", "64"] for n in ["1", "2", "4", "8", "16", "32"]]
+
 PRESETS = {
     # Same workload as Metal ab, covering C/D/E and all dual copy policies.
     "ab": [(n, ["--state-mb", "64", "--rounds", "8"] + v) for n, v in VARIANTS.items()],
@@ -229,6 +240,8 @@ PRESETS = {
                  for span, d, t in TRACKING_GRID
                  for n, v in [("C pages soft", VARIANTS["C dual pages"]), ("C pages mprotect", VARIANTS["C dual mprotect"])]
                  + ([("C pages writewatch", WRITEWATCH)] if os.name == "nt" else [])],
+    "gpureads": [(name, GPUREADS_COMMON + ["--state-mb", mb, "--gpu-reads", n] + VARIANTS[name])
+                 for mb, n in GPUREADS_GRID for name in ["C dual spans", "D zerocopy", "E gpu"]],
 }
 
 COLUMNS = ["frame_ms_med", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms", "up_mb", "down_mb", "copy_cmds", "faults"]

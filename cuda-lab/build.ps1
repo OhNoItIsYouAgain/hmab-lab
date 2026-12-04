@@ -2,7 +2,7 @@ param(
     # Mirrors the Makefile targets; 'build' is kept as an alias of 'all'.
     [ValidateSet('all','build','check','sweep','sweep-all','run','help','diag','clean')]
     [string]$Action = 'all',
-    [ValidateSet('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking')]
+    [ValidateSet('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads')]
     [string]$Preset = 'ab',
     [string[]]$RunArgs = @(),
     [int]$Frames = 60,
@@ -56,7 +56,7 @@ switch ($Action) {
     'check' { & python $driver check }
     'sweep' { & python $driver sweep $Preset --frames $Frames --warmup $Warmup --wait $Wait }
     'sweep-all' {
-        foreach ($p in @('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking')) {
+        foreach ($p in @('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads')) {
             & python $driver sweep $p --frames $Frames --warmup $Warmup --wait $Wait
             if ($LASTEXITCODE -ne 0) { throw "Sweep failed: $p" }
         }

@@ -78,6 +78,11 @@ def check():
         failed |= not ok
         print(f"{'OK  ' if ok else 'FAIL'} --threads {threads}, {' '.join(case)}: "
               f"{sorted({r['checksum'] for r in rows.values()})}, mprotect faults {rows['B dual mprotect']['faults']} (1 thread: {faults1})")
+    # Extra read-only GPU passes must not change the state.
+    reads = {name: run(base + case + v + ["--gpu-reads", "3"])["checksum"] for name, v in VARIANTS.items()}
+    ok = set(reads.values()) == {seen[" ".join(case)]}
+    failed |= not ok
+    print(f"{'OK  ' if ok else 'FAIL'} --gpu-reads 3, {' '.join(case)}: {sorted(set(reads.values()))}", flush=True)
     sys.exit(1 if failed else 0)
 
 
@@ -97,6 +102,12 @@ BLOCKFILL_COMMON = ["--state-mb", "32", "--rounds", "4", "--page", "65536", "--r
 # list, mprotect = write faults (Windows: VirtualProtect), writewatch = GetWriteWatch (PC only).
 TRACKING_COMMON = ["--state-mb", "64", "--rounds", "4", "--page", "65536", "--readback", "0"]
 TRACKING_GRID = [(span, d, t) for span in ["256", "4096"] for d in ["0.02", "0.2"] for t in ["1", "2", "4", "8"]]
+
+# DirectDough's question 1: data the CPU rewrites every frame, read by the GPU N times per
+# frame. Zero-copy (D) pays a PCIe pass per read; copy-to-VRAM (C) pays the copy once and
+# reads VRAM. One round per frame, the whole state rewritten in 64 KiB spans, no readback.
+GPUREADS_COMMON = ["--rounds", "1", "--span", "65536", "--dirty", "1.0", "--readback", "0"]
+GPUREADS_GRID = [(mb, n) for mb in ["1", "4", "16", "64"] for n in ["1", "2", "4", "8", "16", "32"]]
 
 PRESETS = {
     # A vs B on one machine: the cost of keeping two copies, every policy.
@@ -128,6 +139,8 @@ PRESETS = {
     "tracking": [(n, TRACKING_COMMON + ["--span", span, "--dirty", d, "--threads", t] + v)
                  for span, d, t in TRACKING_GRID
                  for n, v in [("B pages soft", VARIANTS["B dual pages"]), ("B pages mprotect", VARIANTS["B dual mprotect"])]],
+    "gpureads": [(name, GPUREADS_COMMON + ["--state-mb", mb, "--gpu-reads", n] + VARIANTS[name])
+                 for mb, n in GPUREADS_GRID for name in ["A uma", "B dual spans", "E gpu"]],
 }
 
 COLUMNS = ["frame_ms_med", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms", "up_mb", "down_mb", "copy_cmds", "faults"]

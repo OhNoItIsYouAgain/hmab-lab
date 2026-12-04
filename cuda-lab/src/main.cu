@@ -58,6 +58,7 @@ struct Config {
     size_t page = 16384;
     int dispatches = 1;
     int threads = 1;
+    int gpu_reads = 1;
     int frames = 60;
     int warmup = 10;
     bool csv = false;
@@ -140,6 +141,8 @@ static void usage() {
         "  --readback F             fraction of state the CPU reads back per round, 0..1 (default 1)\n"
         "  --dispatches N           GPU dispatches the integration is split into (default 1)\n"
         "  --frames N --warmup N    measured and warmup frames (default 60, 10)\n"
+        "  --gpu-reads N            GPU passes over the whole state per round: N-1 read-only\n"
+        "                           passes before the integrate pass; the state does not depend on N (default 1)\n"
         "  --threads N              CPU threads writing the spans, each its own page-aligned\n"
         "                           slot range; the state does not depend on N (default 1)\n"
         "  --wait block|spin        CPU wait for the GPU: blocking stream sync, or poll\n"
@@ -186,6 +189,7 @@ static Config parse_args(int argc, char** argv) {
         else if (a == "--page") c.page = byte_size(val());
         else if (a == "--dispatches") c.dispatches = integer(val());
         else if (a == "--threads") c.threads = integer(val());
+        else if (a == "--gpu-reads") c.gpu_reads = integer(val());
         else if (a == "--frames") c.frames = integer(val());
         else if (a == "--warmup") c.warmup = integer(val());
         else if (a == "--csv") c.csv = true;
@@ -201,6 +205,7 @@ static Config parse_args(int argc, char** argv) {
     if (!std::isfinite(c.readback) || c.readback < 0 || c.readback > 1) die("--readback must be in 0..1");
     if (c.rounds < 1 || c.frames < 1 || c.warmup < 0 || c.work < 0 || c.dispatches < 1) die("rounds, frames, dispatches >= 1; warmup, work >= 0");
     if (c.threads < 1 || c.threads > 64) die("--threads must be in 1..64");
+    if (c.gpu_reads < 1 || c.gpu_reads > 256) die("--gpu-reads must be in 1..256");
     if (c.page < os_page || c.page % os_page) die("--page must be a multiple of the OS page (%zu)", os_page);
     if (c.variant == Variant::Dual) {
         // A full or page-granular upload copies bytes the CPU did not write; they
@@ -436,6 +441,18 @@ __global__ void count_positive(const Particle* state, uint32_t* out, uint32_t n)
     if ((threadIdx.x & 31) == 0 && mask) atomicAdd(out, (unsigned)__popc(mask));
 }
 
+// --gpu-reads: one read-only pass over the whole state, read as 16-byte words by
+// consecutive threads (contiguous in VRAM and over PCIe for mapped host memory). Every
+// word is XORed into *out: order-independent, so the result does not depend on the
+// grouping and the pass cannot be optimized away. The state is not written.
+__global__ void read_pass(const uint4* words, uint32_t* out, uint32_t n) {
+    uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+    uint4 w = tid < n ? words[tid] : make_uint4(0, 0, 0, 0);
+    uint32_t v = w.x ^ w.y ^ w.z ^ w.w;
+    for (int o = 16; o > 0; o >>= 1) v ^= __shfl_xor_sync(0xffffffffu, v, o);
+    if ((threadIdx.x & 31) == 0 && v) atomicXor(out, v);
+}
+
 struct Gpu {
     cudaDeviceProp prop{};
     cudaStream_t stream = nullptr;
@@ -476,6 +493,7 @@ struct Run {
     Particle* host = nullptr;
     Particle* device = nullptr;
     uint32_t* counters = nullptr;
+    uint32_t* read_out = nullptr;  // XOR of the --gpu-reads passes (keeps them from being optimized away)
     size_t host_len = 0;
     bool registered = false, tracking = false;
     std::vector<uint32_t> slots;
@@ -490,6 +508,7 @@ struct Run {
     ~Run() {
         if (tracking) remove_tracker(tracker);
         if (counters) cudaFree(counters);
+        if (read_out) cudaFree(read_out);
         if (device && c.variant != Variant::ZeroCopy) cudaFree(device);
         if (registered) {
             cudaHostUnregister(host);
@@ -501,6 +520,7 @@ struct Run {
         } else if (host) cudaFreeHost(host);
     }
     void setup() {
+        CUDA(cudaMalloc((void**)&read_out, sizeof(uint32_t)));
         page_bits.assign((sh.bytes + c.page - 1) / c.page, 0);
         host_len = page_bits.size() * c.page;
         if (c.variant == Variant::Dual && c.track != Track::Soft) {
@@ -539,6 +559,14 @@ struct Run {
             tracker.base = (uint8_t*)host; tracker.length = host_len;
             tracker.page = c.page; tracker.dirty = page_bits.data();
             install_tracker(tracker); tracking = true;
+        }
+    }
+    // --gpu-reads N: N-1 read-only passes over the state; the integrate pass is the N-th.
+    void launch_reads() {
+        uint32_t words = sh.particles * (HMAB_PARTICLE_BYTES / 16);
+        for (int k = 1; k < c.gpu_reads; ++k) {
+            read_pass<<<(words + 255ull) / 256, 256, 0, g.stream>>>((const uint4*)device, read_out, words);
+            CUDA(cudaGetLastError());
         }
     }
     void launch_integrate(uint32_t decision, const uint32_t* gpu_count = nullptr) {
@@ -620,6 +648,7 @@ struct Run {
             if (dual) for (const auto& range : ranges)
                 CUDA(cudaMemcpyAsync((uint8_t*)device + range.offset, (uint8_t*)host + range.offset,
                     range.length, cudaMemcpyHostToDevice, g.stream));
+            launch_reads();
             launch_integrate(count);
             if (dual) {
                 size_t down = c.download == Download::Full ? sh.bytes : (size_t)sh.readback * HMAB_PARTICLE_BYTES;
@@ -645,6 +674,7 @@ struct Run {
                 count_positive<<<(sh.readback + 255ull) / 256, 256, 0, g.stream>>>(device, counters + r, sh.readback);
                 CUDA(cudaGetLastError());
             }
+            launch_reads();
             launch_integrate(0, counters + r);
         }
         g.finish(s, t);
@@ -718,18 +748,18 @@ int main(int argc, char** argv) {
     const char* track = dual && c.upload == Upload::Pages ? kTrackNames[(int)c.track] : "-";
     if (c.csv) {
         if (c.csv_header)
-            printf("chip,variant,upload,download,track,wait,threads,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
+            printf("chip,variant,upload,download,track,wait,threads,gpu_reads,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,"
                    "frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum\n");
-        printf("%s,%s,%s,%s,%s,%s,%d,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
-               g.prop.name, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, (double)sh.bytes / kMB, c.rounds, c.work,
+        printf("%s,%s,%s,%s,%s,%s,%d,%d,%.2f,%d,%d,%.4f,%zu,%.4f,%zu,%d,%d,%.4f,%.4f,%.2f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.0f,%.0f,%016llx\n",
+               g.prop.name, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads, (double)sh.bytes / kMB, c.rounds, c.work,
                c.dirty, c.span, c.readback, c.page, c.dispatches, c.frames, med, p95, 1000.0 / med, m.cpu_ms / n,
                m.track_ms / n, m.encode_ms / n, m.wait_ms / n, m.gpu_ms / n, m.up_bytes / n / kMB, m.down_bytes / n / kMB,
                m.copy_cmds / n, m.faults / n, (unsigned long long)sum);
     } else {
         int runtime = 0, driver = 0;
         CUDA(cudaRuntimeGetVersion(&runtime)); CUDA(cudaDriverGetVersion(&driver));
-        printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s wait=%s threads=%d\n",
-               g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads);
+        printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s wait=%s threads=%d gpu_reads=%d\n",
+               g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads);
         printf("cpu phase build: %s\n", hmab_cpu_build());
         printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
                (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);

@@ -49,3 +49,16 @@ kernel void count_positive(device const Particle* state [[buffer(0)]],
     uint s = simd_sum(v);
     if (simd_is_first() && s > 0) atomic_fetch_add_explicit(out, s, memory_order_relaxed);
 }
+
+// --gpu-reads: one read-only pass over the whole state, read as 16-byte words by
+// consecutive threads (contiguous on every memory kind). Every word is XORed into
+// *out, which is order-independent, so the result does not depend on the grouping
+// and the pass cannot be optimized away. The state is not written.
+kernel void read_pass(device const uint4* words [[buffer(0)]],
+                      device atomic_uint* out [[buffer(1)]],
+                      constant uint& n [[buffer(2)]],
+                      uint tid [[thread_position_in_grid]]) {
+    uint4 w = tid < n ? words[tid] : uint4(0);
+    uint v = simd_xor(w.x ^ w.y ^ w.z ^ w.w);
+    if (simd_is_first() && v) atomic_fetch_xor_explicit(out, v, memory_order_relaxed);
+}
