@@ -2,33 +2,33 @@
 
 <p align="center"><img src="docs/cuda-metal.png" width="450"></p>
 
-**When the CPU keeps rewriting a state that the GPU works on, an Apple M1 keeps up with or beats an RTX 3090 whenever the PC holds a full copy of that state in VRAM - 42 of 43 comparisons, by up to 2.1x - although the 3090 runs the same work on the GPU alone 11x faster.** The M1's edge is that it never has to know what changed. A PC that knows, and copies only that, wins while the CPU touches less than about the whole state per exchange. A PC that lets the GPU work in system memory instead avoids both the copy and the bookkeeping, but pays a trip over PCIe on every GPU pass: level with the M1 where the GPU passes over the data once per exchange, behind it where it passes more often. Where the PC wins regardless, the cause is not memory: thousands of GPU dispatches per exchange, a tiny state exchanged many times, or scattered CPU writes, which the PC's CPU does faster ([details](docs/summary.md#where-the-pc-wins-for-other-reasons)).
+**The same 32 MB workload took 16.7 ms per frame on an Apple M1 using shared memory. On a PC with an RTX 3090 it took 26.9 ms with a full copy in each direction per exchange, or 3.9 ms when the PC uploaded only the changed ranges.** In this test the CPU issued writes totalling 5% of the state per exchange, read nothing back and used a blocking wait. Both PC variants kept the entire state in VRAM.
 
-Three things carry this result.
+If the application cannot identify the changes, the GPU can also work directly in host memory over PCIe. In the `rounds` test, with scattered writes and full CPU readback, this brought the PC within 6% of the M1 at all six exchange counts under both wait modes. [Results by strategy](docs/summary.md#1-how-the-transfer-strategy-changes-frame-time)
 
-## 1. Mirroring memory costs the PC more than its GPU saves
+## 1. What does a full copy cost?
 
 <p align="center"><img src="docs/figures/crossover.svg" width="900"></p>
 
-Every dot is one workload: the CPU rewrites and reads back part of a shared 32 MB state, then the GPU steps a particle simulation over all of it, eight times per frame. Black dots are the PC mirroring the whole state - all of them sit on the M1's side, one only just (1.08x, a tie by our 10% rule). Hollow dots are the PC copying only what changed - they cross over to the PC's side as soon as the CPU touches less of the state. How the CPU waits for the GPU moves the line: a sleeping thread wakes up slower on the M1, a spinning one does not.
+Each panel shows the same 12 combinations of CPU writes and readback, with eight exchanges per frame. The black dots compare the M1 with a PC that uploads and downloads all 32 MB each time. The hollow dots compare it with a PC that uploads changed ranges and downloads the requested prefix. With a blocking wait, that second strategy gives the PC eight wins, three ties and one loss. With a spinning wait it gives four of each.
 
-## 2. Moving data: copy it, and copy it coarsely
+## 2. When is a copy worth its cost?
 
 <p align="center"><img src="docs/figures/gpureads.svg" width="900"></p>
 
-Data the CPU rewrites every frame should be copied to VRAM, not read across PCIe: reading in place costs a full bus pass per read and loses from the first read at 4 MB and up. Even on the M1's unified memory a private copy wins after 4-8 reads - unified memory removes the copy, not the cost of reading memory the CPU just wrote. Zero-copy pays only where the GPU passes over the data once and the CPU reads it all back: there it is level with the M1 - provided the GPU writes host memory in contiguous runs, which is easy to get wrong ([details](docs/summary.md#when-zero-copy-does-pay---and-how-easily-it-breaks)). And when only parts of a block changed, copying the whole 64 KiB block usually beats copying the exact ranges: copy commands cost far more than bytes ([details](docs/summary.md#4-copy-coarsely)).
+In `gpureads` the CPU writes once per frame with no readback. At 4 MB and above, copying changes to VRAM already beats PC zero-copy at one GPU read. More reads reuse that copy. On the M1 a private copy starts paying off at roughly 4-8 reads. Transfer size matters too: in `blockfill`, a single copy of a 64 KiB block can beat thousands of bytes spread across many small copy commands. [GPU reads and copy granularity](docs/summary.md#3-read-data-in-place-or-copy-it-first)
 
-## 3. Finding what changed is the expensive part
+## 3. How much does write tracking cost?
 
 <p align="center"><img src="docs/figures/tracking.svg" width="900"></p>
 
-Catching the CPU's write faults costs microseconds per page and stops scaling at 2-4 writer threads on both machines. Windows' `GetWriteWatch` takes no faults, keeps scaling and is the cheapest in every case. GPU compute was never the limit. PCIe bandwidth matters through volume - a full mirror moves the state twice per exchange - but small copies, write faults and waits cost more than the bytes they move.
+In the tracking test, catching write faults costs microseconds per page. Frame time falls until 2-4 writer threads and rises again at eight on both machines. On Windows, the fastest tested tracking method was `GetWriteWatch`, from 9.1 ms per frame with one writer to 2.3 ms with eight.
 
 **More:** [results in plain words](docs/summary.md) - the numbers behind every chart ([figures/data.md](docs/figures/data.md)) - the benchmark contract ([hmab-protocol.md](docs/hmab-protocol.md)) - predictions made before the PC was measured ([findings.md](docs/findings.md)) - the run-by-run reports ([docs/work/](docs/work/)).
 
 ## Where this comes from
 
-Console games recompiled for the PC lose speed not in shaders but in memory synchronization: the console has one memory pool for CPU and GPU, the PC has two, so every frame the emulator tracks what the game wrote, copies it, and waits for the GPU's results to come back. A developer working on such an emulator described the bottleneck, later answered our questions and asked three of his own; [the summary](docs/summary.md) answers them (sections 3-5). The background conversation is in [docs/wydajnosc-rekompilacji-gier.md](docs/wydajnosc-rekompilacji-gier.md) (Polish).
+A developer recompiling console games for PC reported memory synchronization as a bottleneck. A console can share one memory pool between the CPU and GPU. On a discrete GPU, the emulator has to decide where the state lives and how to keep it coherent. The benchmark isolates those decisions in a synthetic workload. The developer later asked three questions about GPU reads, copy granularity and write tracking. [Results, sections 3-5](docs/summary.md) and [background conversation (Polish)](docs/wydajnosc-rekompilacji-gier.md).
 
 ## Run it
 

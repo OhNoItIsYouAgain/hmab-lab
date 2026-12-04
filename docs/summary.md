@@ -2,28 +2,36 @@
 
 What two machines - an Apple M1 (8-core GPU, unified memory) and a PC with an RTX 3090 (separate RAM and VRAM over PCIe 4.0) - tell us about CPU and GPU sharing one state. Every number here comes from the raw results in `metal-lab/results/` and `cuda-lab/results/`; the figures are drawn from them by `make figures`, and [figures/data.md](figures/data.md) lists every plotted value with its source file. The run-by-run reasoning, including the dead ends, is in [work/](work/) (newest report first).
 
-How to read the numbers: a difference under 10% is a tie (machines drift a few percent between sessions); "frame" is one simulated frame of the benchmark, made of one or more CPU-GPU exchanges.
+How to read the numbers: we call a tie when the slower median is within 10% of the faster one (machines drift a few percent between sessions); "frame" is one simulated frame of the benchmark, made of one or more CPU-GPU exchanges.
 
-## 1. Who wins depends on whether the PC has to mirror memory
+## 1. How the transfer strategy changes frame time
 
 <p align="center"><img src="figures/crossover.svg" width="900"></p>
 
-In each exchange the CPU rewrites part of a shared 32 MB state and reads part of it back, then the GPU steps a particle simulation over all of it. The PC can do this two ways:
+In each `crossover` exchange the CPU writes selected ranges of a 32 MB state and reads a configurable prefix. The GPU then updates the whole state. The chart compares M1 shared memory against two PC strategies that both keep a full buffer in VRAM.
 
-- **Mirror everything** - copy the whole state to VRAM and back every exchange. This is what an emulator of a unified-memory console has to do when it cannot know what the game changed. The M1 is faster in 11 of 12 cases and level in the twelfth when the CPU sleeps while waiting (1.08-1.61x), and faster in all 12 when it spins (1.56-2.09x).
-- **Copy only what changed** - what a native program can do because it knows. Now the PC wins while the CPU touches little of the state: up to 4.2x faster when the CPU touches 5% per exchange. The break-even sits where the CPU writes and reads about the whole state per exchange (100-120%) when the CPU sleeps, and around half of it when it spins.
+- **Copy everything both ways.** The M1 is faster in 11 of 12 cases and ties in the twelfth with a blocking wait (PC/M1 frame time 1.08-1.61x). It is faster in all 12 with a spinning wait (1.56-2.09x).
+- **Upload the changed ranges and download the requested prefix.** At 5% writes and zero readback with a blocking wait, the PC takes 3.94 ms per frame against 16.74 ms on the M1. At 50% writes and full readback it takes 41.04 ms against 32.56 ms. [All 12 workloads and both wait modes](figures/data.md)
 
-The RTX 3090 runs the GPU-only version of the same workload 11x faster than the M1. When the PC mirrors the state, none of that advantage survives; when it copies only what changed, it shows while the CPU touches little.
+A third strategy lets the GPU update host memory over PCIe (zero-copy). Both zero-copy and full copying work without a list of CPU writes.
 
-Across every preset where both exist, the mirroring PC loses to or ties with the M1 in 42 of 43 comparisons (crossover, `rounds`, `ab`, `recomp`, `dispatches`; both wait modes where measured). The exception is below.
+The table uses the same 43 comparisons for each row, with the M1 using shared memory throughout. It covers `crossover` (24), `rounds` (12), `ab` (1), `recomp` (1) and `dispatches` (5). Each comparison matches the workload and wait mode, with 10 warmup frames, 60 measured frames and matching checksums.
 
-### Where the PC wins for other reasons
+| PC strategy | M1 faster | Tie | PC faster |
+|---|---:|---:|---:|
+| Full copy both ways | 37 | 5 | 1 |
+| Faster of full copy and zero-copy for each configuration | 16 | 25 | 2 |
+| Fastest measured PC variant that keeps the CPU work on the CPU, including selective copies | 5 | 24 | 14 |
 
-Three cases where the PC beats the M1 even without knowing what changed. None of them is about the memory architecture, and each traces back to a cost measured separately:
+The 42 of 43 wins or ties apply to full copying. The other rows select the fastest eligible result after measurement. The counts describe this test grid, with 24 points from one preset. Game workload frequencies and the cost of choosing a strategy at runtime would need separate measurements. [Source files and counting method](work/findings_0412_0958.md)
 
-- **Many GPU dispatches per exchange.** With the GPU step split into 1,000 dispatches per exchange (`dispatches`, 32 MB, 4 exchanges), the mirroring PC is 1.5x faster than the M1 (32.6 vs 50.5 ms): after every wait the M1's GPU runs its short bursts slower (30.2 ms of GPU time, more than the 18.5 ms of the entire GPU-only frame). At 4,000-16,000 dispatches both are dispatch-bound and level. Cause: [findings.md](findings.md) H7, [work/findings_0312_2340.md](work/findings_0312_2340.md).
-- **A tiny state exchanged many times.** At 1 MB and 32 exchanges per frame (`latency`) the PC working in host memory is 2.7x faster (4.6 vs 12.4 ms): the M1 spends 0.39 ms per exchange, of which its GPU works 0.07 ms; the rest is a fixed per-exchange cost. At 4 MB they are level.
-- **Scattered small CPU writes.** In `blockfill` with 256-byte writes into 20-90% of the state, the PC working in host memory is up to 1.6x faster (23.5 vs 38.1 ms at 90%) - entirely in the CPU phase: the PC's performance core does these scattered writes 2.2-2.4x faster than the M1 ([work/findings_0312_2350.md](work/findings_0312_2350.md)), while the M1's GPU time stays at ~5 ms.
+### Cases where the PC was faster
+
+The dispatch result below uses full copying. The latency and scattered-write results use zero-copy.
+
+- **Many GPU dispatches per exchange.** At 1,000 dispatches per exchange (32 MB, four exchanges), the PC with full copies took 32.6 ms per frame against 50.5 ms on the M1. The M1 recorded 30.2 ms of GPU time, and its short bursts cost more per dispatch than long runs. Clock scaling between bursts is one possible explanation and remains untested. [Dispatch measurements and hypothesis H7](findings.md#h7-dispatch-count-is-its-own-cost-axis-short-gpu-bursts-pay-more-on-m1)
+- **A tiny state exchanged many times.** At 1 MB and 32 exchanges per frame (`latency`, blocking wait), the PC using zero-copy took 4.6 ms against 12.4 ms on the M1. At 4 MB the two tied. [Latency results](work/findings_0412_0810.md)
+- **Scattered small CPU writes.** At 90% fill with 256-byte writes, the PC using zero-copy took 23.5 ms against 38.1 ms on the M1. A separate CPU diagnostic also found faster scattered writes on the PC performance core. [Frame measurements](work/findings_0412_0810.md) and [CPU diagnostic](work/findings_0312_2350.md)
 
 ## 2. How the CPU waits changes the answer
 
@@ -42,7 +50,7 @@ Details: [work/findings_0412_0845.md](work/findings_0412_0845.md) (M1), [work/fi
 
 ### When zero-copy does pay - and how easily it breaks
 
-- **Where the GPU passes over the data once per exchange and the CPU writes scattered bytes and reads everything back, zero-copy is the PC's best path and as fast as unified memory.** In the `rounds` workload (32 MB, 256-byte writes, full readback, 1-32 exchanges per frame) the PC reading and writing host memory directly is within 4% of the M1 in all six cases when the CPU sleeps, within 6% when it spins, and 1.16-1.25x faster than the PC mirroring the state; with a 64 MB state it is level with the M1 too (67.5 vs 64.0 ms). In the crossover workload above it changes no verdict: each GPU pass costs it a fixed trip over PCIe (~2.3 ms at 32 MB), so copying only the changes stays ahead.
+- **One GPU pass per exchange gives different outcomes across workloads.** In `rounds` (32 MB, 256-byte writes, full readback), PC zero-copy was within 6% of the M1 at all six exchange counts under both wait modes. In `crossover` the GPU also makes one pass per exchange. With a blocking wait, zero-copy tied the M1 in eight cases and lost in four. With a spinning wait it lost all twelve. The separate `gpureads` sweep varies the number of GPU reads within an exchange. [Zero-copy comparisons](work/findings_0412_0810.md)
 - **The way the GPU writes host memory matters more than the bus.** Our first zero-copy kernel wrote each 32-byte particle as two 16-byte halves; over PCIe that ran at ~1 GB/s and made zero-copy look 10-20x worse than it is. Writing whole 512-byte runs per warp instruction brings it to ~28 GB/s, the bus rate. The compiler can bring the bad pattern back silently: a plain `a ? b : c` before the store became two half-warp stores, and only the machine code showed it. Details: [work/findings_0412_0810.md](work/findings_0412_0810.md).
 
 ## 4. Copy coarsely
@@ -57,11 +65,11 @@ When only parts of a 64 KiB block changed, copying exactly the changed bytes mea
 
 To copy only changed blocks, a program has to find them. The classic way - protect the memory and catch the CPU's write faults - costs 5-8 us per fault on the M1 and 2-9 us on the PC, and it does not parallelize: with more writer threads the cost falls only until 2-4 threads and rises again at 8, on both machines. Windows' `GetWriteWatch` takes no faults, keeps scaling with threads and is the cheapest in every case (9.1 ms per frame on one thread down to 2.3 ms on eight, against 8-31 ms for write faults). Details: [work/findings_0412_0730.md](work/findings_0412_0730.md) (M1), [work/findings_0412_0830.md](work/findings_0412_0830.md) (PC).
 
-## 6. What did not decide it
+## 6. Interpreting the hardware comparison
 
-- **GPU compute.** 11x more on the PC, irrelevant once the CPU and GPU exchange data.
-- **A faster bus, on its own.** Bandwidth matters through volume: mirroring 32 MB both ways costs ~2.6 ms per exchange at 25 GB/s, ~20 ms over the eight exchanges of a crossover frame - most of the mirroring PC's frame time. What cuts it is moving less (copy only what changed, coarsely), not a faster bus; and small copies, write faults and waits cost more than the bytes they move.
-- **The CPU, once compiled fairly.** MSVC builds of the CPU phase ran 4.3x slower than clang builds of the same source (no hoisting, no vectorization); with clang on both sides the M1 and the PC's performance core are within 1.2-2.3x of each other, each winning different workloads ([work/findings_0312_2350.md](work/findings_0312_2350.md)).
+- **GPU-only baseline.** Variant E moves the CPU work to GPU kernels and synchronizes once per frame. Its timings describe a different execution schedule from the CPU-GPU exchange tests. [Variant definitions](hmab-protocol.md#variants)
+- **Transfer volume.** A full copy both ways moves 64 MB per exchange for a 32 MB state. At 25 GB/s that is roughly 2.6 ms per exchange, or 21 ms for eight exchanges. This is a bandwidth estimate. The tests used one PCIe configuration.
+- **CPU implementation.** On the PC, compiling the same CPU phase with clang instead of MSVC reduced its time by a factor of 4.3 in the diagnostic. System-to-system frame times include CPU execution as well as transfers, GPU work and synchronization. [Compiler comparison](work/findings_0312_2350.md)
 
 ## Caveats
 
