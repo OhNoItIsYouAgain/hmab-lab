@@ -2,7 +2,7 @@ param(
     # Mirrors the Makefile targets; 'build' is kept as an alias of 'all'.
     [ValidateSet('all','build','check','sweep','sweep-all','run','help','clean')]
     [string]$Action = 'all',
-    [ValidateSet('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads','gather','rebar','inflight','inflight-wide')]
+    [ValidateSet('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads','gather','rebar','rebar-threads','inflight','inflight-wide')]
     [string]$Preset = 'crossover',
     [string[]]$RunArgs = @(),
     [int]$Frames = 60,
@@ -59,7 +59,7 @@ switch ($Action) {
     'sweep' { & python $driver sweep $Preset --frames $Frames --warmup $Warmup --wait $Wait }
     'sweep-all' {
         # Same list as PRESETS in vulkan-lab/Makefile; keep the two in sync.
-        foreach ($p in @('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads','gather','rebar','inflight','inflight-wide')) {
+        foreach ($p in @('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads','gather','rebar','rebar-threads','inflight','inflight-wide')) {
             & python $driver sweep $p --frames $Frames --warmup $Warmup --wait $Wait
             if ($LASTEXITCODE -ne 0) { throw "Sweep failed: $p" }
         }

@@ -1,0 +1,29 @@
+{
+  "created_at": "2026-12-04T22:14:45.703739+00:00",
+  "preset": "rebar-threads",
+  "frames": 60,
+  "warmup": 10,
+  "wait": "block",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "cpu": "Intel(R) Core(TM) i5-14500",
+  "python": "3.10.11",
+  "gpu": "name, driver_version, pci.bus_id, pcie.link.gen.current, pcie.link.width.current, memory.total [MiB]\nNVIDIA GeForce RTX 3090, 621.47, 00000000:01:00.0, 4, 16, 24576 MiB",
+  "vulkan_sdk": "1.4.363.1",
+  "vulkan_device": "NVIDIA GeForce RTX 3090  Vulkan loader 1.4.363, device API 1.4.357, driver 0x9b4bc000, subgroup 32",
+  "binary_sha256": "907d45e086ac83b82bf508d534ac889c44020a85dc94a66f48509df918fd4cb3",
+  "source_sha256": "10c000e26a35e8984bbffcf98906d410e04d69f7084659e5499e16547e118f4f",
+  "shaders_sha256": "9197d27e21cc3cd87b64ba6dd7e3be24c354270c372945a62f162d13891b08fa",
+  "cpu_phase_sha256": "1bb8b419bdd733c3dd0890466dd781600ba3a6e6bea2d3be683305e0f1b012ac",
+  "cpu_phase_build": "clang-cl 18.1.8 sse4.2",
+  "spec_sha256": "af26e1c1a3396a9474c2f0271caacd45c386f09cbea909bdfbb770dc397be1bf",
+  "sources_sha256": {
+    "main.cpp": "10c000e26a35e8984bbffcf98906d410e04d69f7084659e5499e16547e118f4f",
+    "hmab.hlsl": "9197d27e21cc3cd87b64ba6dd7e3be24c354270c372945a62f162d13891b08fa",
+    "cpu_phase.cpp": "1bb8b419bdd733c3dd0890466dd781600ba3a6e6bea2d3be683305e0f1b012ac",
+    "cpu_phase.h": "84518d4e08ac74ebc4b07350e5e59b782337a3ddba05d485d84a7a5fec930584",
+    "hmab_spec.h": "af26e1c1a3396a9474c2f0271caacd45c386f09cbea909bdfbb770dc397be1bf",
+    "hmab_pool.h": "12056da6e18b0a28e859e62aa36711937ef202fd4d378df516bc9a0299779425",
+    "hmab_ranges.h": "120d8526d452904805fecc2f87ccf104f5057e0d52902b09854c1e3cdab6f99f"
+  },
+  "timing": "gpu_ms is the timestamp-query interval of each round's command buffer; encode_ms is recording and submission"
+}

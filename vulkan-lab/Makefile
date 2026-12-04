@@ -4,7 +4,7 @@ FRAMES ?= 60
 WARMUP ?= 10
 # CPU wait for the GPU in sweeps: block | spin
 WAIT ?= block
-PRESETS := ab rounds state recomp dispatches crossover latency blockfill tracking gpureads gather rebar inflight inflight-wide
+PRESETS := ab rounds state recomp dispatches crossover latency blockfill tracking gpureads gather rebar rebar-threads inflight inflight-wide
 
 .PHONY: all run check sweep sweep-all diag profile help clean
 

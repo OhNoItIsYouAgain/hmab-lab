@@ -107,9 +107,10 @@ Every sweep takes `WAIT=block|spin` (default `block`) and `FRAMES` / `WARMUP` (d
 | `inflight` | rounds in flight, N = 0, 1, 2, 4, 8, 16: 32 MB / 8 rounds (spans 64 KiB and 4 KiB, dirty 0.05 and 0.2, readback 0.05 and 0.25) and 1 MB / 32 rounds; A or C/D variants with gather, and E |
 | `inflight-wide` | rounds in flight on the high-touch `crossover` rows, where the M1 led in synchronous mode: 32 MB / 8 rounds / 64 KiB spans, dirty 0.2 and 0.5, readback 0.5 and 1.0, N = 0, 2, 4, 16; variants as `inflight` |
 | `rebar` | vulkan-lab only: F against C spans, C gather and E, on the `crossover` grid and the `blockfill` grid (spans 256 B and 4 KiB, readback 0) |
+| `rebar-threads` | vulkan-lab only: F with 1, 2, 4 and 8 CPU writer threads. Part 1: F against C spans and C gather on the `blockfill` grid (spans 256 B and 4 KiB, dirty 0.05, 0.2, 0.35, 0.5, 0.75, 0.9, readback 0). Part 2: F against C gather at 32 MB / 8 rounds / 4 KiB spans, dirty 0.2 and 0.5, readback 0.25 and 1.0, N = 0 and 4 |
 | `gather` | exact ranges by one gather kernel vs one copy command per range (`--upload gather` vs `spans`), on the `blockfill` grid (download full) and the `crossover` grid (64 KiB spans) |
 
-vulkan-lab has all presets plus `rebar`; its `inflight` and `inflight-wide` have an F row as well. `--upload gather` is not in the grids that run every policy (`ab`, `recomp`), so their rows stay as before; `make check` includes it in the checksum invariant.
+vulkan-lab has all presets plus `rebar` and `rebar-threads`; its `inflight` and `inflight-wide` have an F row as well. `--upload gather` is not in the grids that run every policy (`ab`, `recomp`), so their rows stay as before; `make check` includes it in the checksum invariant.
 
 ## Use cases (`make usecase USECASE=...`)
 

@@ -67,10 +67,14 @@ Answer the questions in order.
 - **A quarter or half of the state read back:** a tie by the 10% rule, F 0.94-1.09x of the best copy path.
 - **The whole state read back, with writes over 20% of it or more:** gather wins by 1.10-1.22x. The CPU must not read BAR memory (below 0.1 GB/s). So F writes every span that falls in the readback prefix twice, into VRAM and into a host copy, and copies the prefix down after every exchange.
 - **With rounds in flight (3), the readback no longer matters:** stage the CPU's writes in BAR VRAM instead of host memory and gather from there ([findings_0412_2310](work/findings_0412_2310.md)).
-  - It was the fastest strategy in 26 of 26 workloads (`inflight` and `inflight-wide`, both wait modes), 1.06-1.23x faster than C gather in flight. That includes full readback with 20-50% of the state written.
+  - It was the fastest strategy in 26 of 26 workloads (`inflight` and `inflight-wide`, both wait modes, one writer thread), 1.06-1.23x faster than C gather in flight. That includes full readback with 20-50% of the state written.
   - The GPU's gather reads VRAM instead of PCIe (GPU time 1.15-2.75x lower). The CPU's writes into the BAR took a median 10% less time than writes into host memory.
+- **Several CPU writer threads** (preset `rebar-threads`, [findings_0412_2325](work/findings_0412_2325.md)): the BAR takes writes at ~10 GB/s however many threads write, while writes into RAM scale to ~40 GB/s on 8 threads.
+  - One thread: F won all 24 workloads without readback, by 1.25-1.63x.
+  - 256 B spans: F wins or ties up to 8 threads; gather's many small ranges keep the copy path slow. One loss in 48 rows: 90% written, 8 threads, spinning wait (0.87).
+  - 4 KiB spans with 2 or more threads: use C gather. F mostly ties at 2 threads (3 of 12 rows lose, 0.87-0.88), and loses at 4-8 threads from 35% of the state written, where gather is up to 1.7x faster.
+  - With rounds in flight several threads hurt F less: with 4 KiB spans and 2-8 threads F tied or won 18 of 24 rows (both wait modes). The 6 losses came at half the state written with a quarter read back (C gather 1.15-1.32x faster).
 - Limits:
-  - Not measured with several writer threads. The diagnostic without GPU work lost there: four threads writing 4 KiB spans over a third of the state or more, because RAM takes writes at 30 GB/s and the BAR at 10.5 GB/s ([summary](summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram)).
   - CUDA cannot use this memory on Windows 10. D3D12's `GPU_UPLOAD` heaps are the D3D12 form; they are not measured.
   - Not checked by `make decide`, which reads cuda-lab results.
 

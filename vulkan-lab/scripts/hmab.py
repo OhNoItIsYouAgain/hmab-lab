@@ -158,10 +158,11 @@ def check():
         for n in ("1", "2", "4"):
             sums = {name: run(base + case + v + ["--inflight", n])["checksum"] for name, v in INFLIGHT_VARIANTS.items()}
             extra_run = run(base + case + GATHER + ["--inflight", n, "--threads", "2", "--wait", "spin", "--gpu-reads", "2"])["checksum"]
-            ok = len(set(sums.values())) == 1 and extra_run in sums.values()
+            rebar_threads = run(base + case + REBAR + ["--inflight", n, "--threads", "4"])["checksum"]
+            ok = len(set(sums.values())) == 1 and extra_run in sums.values() and rebar_threads in sums.values()
             failed |= not ok
             per_n[n] = next(iter(sums.values()))
-            print(f"{'OK  ' if ok else 'FAIL'} --inflight {n}, {' '.join(case)}: {sorted(set(sums.values()) | {extra_run})}", flush=True)
+            print(f"{'OK  ' if ok else 'FAIL'} --inflight {n}, {' '.join(case)}: {sorted(set(sums.values()) | {extra_run, rebar_threads})}", flush=True)
         ok = len(set(per_n.values())) == len(per_n) and seen[" ".join(case)] not in per_n.values()
         failed |= not ok
         print(f"{'OK  ' if ok else 'FAIL'} --inflight 0/1/2/4 give different states, {' '.join(case)}", flush=True)
@@ -325,6 +326,17 @@ PRESETS = {
                 for span in ["256", "4096"] for d in BLOCKFILL_DIRTY
                 for n, v in [("C dual spans", VARIANTS["C dual spans"]), ("C dual gather", GATHER),
                              ("F rebar", REBAR), ("E gpu", VARIANTS["E gpu"])]],
+    # F with several CPU writer threads (findings_0412_1120: without GPU work, four threads writing
+    # 4 KiB spans over a third of the state lost to RAM + copy, as the BAR takes ~10.5 GB/s on 2-8
+    # threads and RAM 30 GB/s). Part 1: the blockfill grid without readback, synchronous. Part 2:
+    # 4 KiB spans with readback, synchronous and with 4 rounds in flight (findings_0412_2310).
+    "rebar-threads": [(n, BLOCKFILL_COMMON + ["--span", span, "--dirty", d, "--threads", t] + v)
+                      for span in ["256", "4096"] for d in ["0.05", "0.2", "0.35", "0.5", "0.75", "0.9"] for t in ["1", "2", "4", "8"]
+                      for n, v in [("C dual spans", VARIANTS["C dual spans"]), ("C dual gather", GATHER), ("F rebar", REBAR)]]
+                     + [(n, ["--state-mb", "32", "--rounds", "8", "--span", "4096", "--dirty", d, "--readback", rb,
+                             "--inflight", k, "--threads", t] + v)
+                        for d in ["0.2", "0.5"] for rb in ["0.25", "1.0"] for k in ["0", "4"] for t in ["1", "2", "4", "8"]
+                        for n, v in [("C dual gather", GATHER), ("F rebar", REBAR)]],
 }
 
 COLUMNS = ["frame_ms_med", "fps", "cpu_ms", "track_ms", "encode_ms", "wait_ms", "gpu_ms", "up_mb", "down_mb", "copy_cmds", "faults"]
