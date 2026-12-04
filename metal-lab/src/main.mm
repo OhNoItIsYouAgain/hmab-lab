@@ -3,6 +3,7 @@
 //   uma  - A: one MTLStorageModeShared buffer, CPU and GPU touch it directly
 //   dual - B: discrete-GPU discipline emulated on UMA: host copy + private GPU
 //          copy kept in sync by blit copies (full, dirty spans or dirty pages)
+//          or by one gather kernel over the dirty spans
 //   gpu  - E: CPU logic moved to GPU kernels, one sync per frame (baseline)
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -33,13 +34,13 @@ struct Particle {
 static_assert(sizeof(Particle) == HMAB_PARTICLE_BYTES, "particle layout must match the spec");
 
 enum class Variant { Uma, Dual, Gpu };
-enum class Upload { Full, Spans, Pages };
+enum class Upload { Full, Spans, Pages, Gather };
 enum class Download { Full, Readback };
 enum class Track { Soft, Mprotect };
 enum class Wait { Block, Spin };
 
 static const char* kVariantNames[] = {"uma", "dual", "gpu"};
-static const char* kUploadNames[] = {"full", "spans", "pages"};
+static const char* kUploadNames[] = {"full", "spans", "pages", "gather"};
 static const char* kDownloadNames[] = {"full", "readback"};
 static const char* kTrackNames[] = {"soft", "mprotect"};
 static const char* kWaitNames[] = {"block", "spin"};
@@ -91,6 +92,12 @@ struct Range {
     size_t length;
 };
 
+// --upload gather: the spans ranges split into items of at most kGatherChunk bytes; offsets
+// and lengths are multiples of 32 bytes (a particle). One SIMD group copies one item. Same
+// layout and split as cuda-lab, so both labs launch the same items.
+struct GatherItem { uint32_t offset, length; };
+static constexpr size_t kGatherChunk = 4096;
+
 using Clock = std::chrono::steady_clock;
 static double ms_since(Clock::time_point t) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
@@ -125,7 +132,8 @@ static void usage() {
         "  --wait block|spin        CPU wait for the GPU: sleep in waitUntilCompleted, or poll the\n"
         "                           command buffer status like a game render thread (default block)\n"
         "dual only:\n"
-        "  --upload full|spans|pages   host->GPU copy policy (default full)\n"
+        "  --upload full|spans|pages|gather  host->GPU copy policy (default full); gather: the spans\n"
+        "                              ranges copied by one compute kernel instead of one blit each\n"
         "  --download full|readback    GPU->host copy policy (default full)\n"
         "  --track soft|mprotect       dirty page detection for --upload pages (default soft)\n"
         "  --page BYTES                tracking page, multiple of the OS page (default 16384)\n"
@@ -184,7 +192,7 @@ static Config parse_args(int argc, char** argv) {
     if (c.variant == Variant::Dual) {
         // A full or page-granular upload copies bytes the CPU did not write; they
         // are current on the host only if the whole state came back from the GPU.
-        if (c.upload != Upload::Spans && c.download != Download::Full)
+        if (c.upload != Upload::Spans && c.upload != Upload::Gather && c.download != Download::Full)
             die("--upload %s needs --download full (otherwise stale host bytes overwrite GPU results)", kUploadNames[(int)c.upload]);
         if (c.track == Track::Mprotect && c.upload != Upload::Pages) die("--track mprotect needs --upload pages");
     }
@@ -311,7 +319,7 @@ static void page_runs(const std::vector<uint8_t>& bits, size_t page, size_t limi
 struct Gpu {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLComputePipelineState> integrate, spawn, count, reads;
+    id<MTLComputePipelineState> integrate, spawn, count, reads, gather;
 };
 
 static std::string default_metallib() {
@@ -344,6 +352,7 @@ static Gpu make_gpu(const Config& c) {
     g.spawn = make_pipeline(g.device, lib, @"spawn");
     g.count = make_pipeline(g.device, lib, @"count_positive");
     g.reads = make_pipeline(g.device, lib, @"read_pass");
+    g.gather = make_pipeline(g.device, lib, @"gather_upload");
     return g;
 }
 
@@ -423,6 +432,10 @@ struct Run {
     uint8_t* host_mem = nullptr;
     size_t host_len = 0;
     id<MTLBuffer> host = nil, priv = nil;
+    // --upload gather: item list in shared memory, read in place by the kernel (no list copy on UMA)
+    id<MTLBuffer> items = nil;
+    size_t max_items = 0;
+    uint32_t n_items = 0;
     // gpu: private state + per-round counters
     id<MTLBuffer> counters = nil;
     id<MTLBuffer> read_out = nil;  // XOR of the --gpu-reads passes (keeps them from being optimized away)
@@ -448,6 +461,11 @@ struct Run {
                 if (!host) die("newBufferWithBytesNoCopy failed");
                 priv = [g.device newBufferWithLength:sh.bytes options:MTLResourceStorageModePrivate];
                 blit_copy(g.queue, host, priv, sh.bytes);
+                if (c.upload == Upload::Gather) {
+                    // Every range is whole slots; each adds at most one item shorter than kGatherChunk.
+                    max_items = (size_t)sh.slots + sh.bytes / kGatherChunk + 1;
+                    items = [g.device newBufferWithLength:max_items * sizeof(GatherItem) options:MTLResourceStorageModeShared];
+                }
                 page_bits.assign((sh.bytes + c.page - 1) / c.page, 0);
                 if (c.track == Track::Mprotect) {
                     install_fault_tracking(host_mem, sh.bytes, c.page, page_bits.data());
@@ -501,7 +519,8 @@ struct Run {
             case Upload::Full:
                 ranges.push_back({0, sh.bytes});
                 break;
-            case Upload::Spans: {
+            case Upload::Spans:
+            case Upload::Gather: {
                 std::sort(slots.begin(), slots.end());
                 slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
                 for (size_t i = 0; i < slots.size();) {
@@ -523,6 +542,15 @@ struct Run {
                 break;
         }
         for (const Range& rg : ranges) s.up_bytes += rg.length;
+        if (c.upload == Upload::Gather) {  // the item list; its 8 bytes per item are not in up_mb
+            GatherItem* out = (GatherItem*)items.contents;
+            n_items = 0;
+            for (const Range& rg : ranges)
+                for (size_t o = 0; o < rg.length; o += kGatherChunk) {
+                    if (n_items == max_items) die("gather: item list overflow");
+                    out[n_items++] = {(uint32_t)(rg.offset + o), (uint32_t)std::min(kGatherChunk, rg.length - o)};
+                }
+        }
     }
 
     // Clear the dirty page set; under mprotect re-arm exactly the pages that faulted.
@@ -550,7 +578,20 @@ struct Run {
 
         t = Clock::now();
         id<MTLCommandBuffer> cb = [g.queue commandBuffer];
-        if (!ranges.empty()) {
+        double up_cmds = (double)ranges.size();
+        if (c.upload == Upload::Gather) {
+            up_cmds = n_items ? 1 : 0;  // one kernel; the list is read in place from shared memory
+            if (n_items) {
+                id<MTLComputeCommandEncoder> genc = [cb computeCommandEncoder];
+                [genc setComputePipelineState:g.gather];
+                [genc setBuffer:items offset:0 atIndex:0];
+                [genc setBytes:&n_items length:sizeof(n_items) atIndex:1];
+                [genc setBuffer:host offset:0 atIndex:2];
+                [genc setBuffer:priv offset:0 atIndex:3];
+                dispatch(genc, g.gather, (NSUInteger)n_items * 32);
+                [genc endEncoding];
+            }
+        } else if (!ranges.empty()) {
             id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
             for (const Range& rg : ranges)
                 [b copyFromBuffer:host sourceOffset:rg.offset toBuffer:priv destinationOffset:rg.offset size:rg.length];
@@ -568,7 +609,7 @@ struct Run {
             [b endEncoding];
         }
         s.encode_ms += ms_since(t);
-        s.copy_cmds += (double)ranges.size() + (down ? 1 : 0);
+        s.copy_cmds += up_cmds + (down ? 1 : 0);
         s.down_bytes += (double)down;
         commit_and_wait(cb, s, c.wait);
 
