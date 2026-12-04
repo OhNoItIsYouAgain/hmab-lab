@@ -9,6 +9,12 @@ WARMUP ?= 10
 # cuda-lab on Windows: clang = hmab.exe (main), msvc = hmab-msvc.exe (reference CPU phase)
 CPU_BUILD ?= clang
 SECRET_PATTERNS := tools/secret-patterns.txt
+# Python for tools/: on Windows python3 is usually only the Microsoft Store stub.
+ifeq ($(OS),Windows_NT)
+PY ?= python
+else
+PY ?= python3
+endif
 
 .PHONY: all build run check sweep sweep-all diag help clean secrets secrets-all figures
 
@@ -35,4 +41,4 @@ secrets-all:
 
 # Redraw docs/figures (SVG + data.md) from the newest results of both labs.
 figures:
-	python3 tools/figures.py
+	$(PY) tools/figures.py

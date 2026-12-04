@@ -18,7 +18,7 @@ machine apart. Every series is also labelled in text, so colour never carries id
 import csv
 import math
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "figures"
@@ -54,7 +54,8 @@ def newest(lab, preset, wait="block"):
     if not files:
         return None, []
     f = max(files, key=lambda p: STAMP.search(p.name).group(1))
-    return f.relative_to(ROOT), list(csv.DictReader(f.open()))
+    # POSIX form, so data.md does not depend on the OS that drew the figures.
+    return PurePosixPath(f.relative_to(ROOT).as_posix()), list(csv.DictReader(f.open()))
 
 
 def num(r, k):
