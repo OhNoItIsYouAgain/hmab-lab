@@ -319,6 +319,7 @@ static void info(Vk& vk, const cudaDeviceProp& prop) {
     auto ver = [](uint32_t v) { return std::to_string(VK_API_VERSION_MAJOR(v)) + "." + std::to_string(VK_API_VERSION_MINOR(v)) + "." + std::to_string(VK_API_VERSION_PATCH(v)); };
     uint32_t d = vk.props.driverVersion;  // NVIDIA packs major.minor in 10.8 bits
     printf("device=%s\n", prop.name);
+    printf("cpu_phase_build=%s\n", hmab_cpu_build());  // compiler of the CPU phase linked into this binary
     printf("vulkan_driver_version=%u.%02u\n", d >> 22, (d >> 14) & 0xff);
     printf("vulkan_device_api=%s\n", ver(vk.props.apiVersion).c_str());
     printf("vulkan_loader=%s\n", ver(vk.loader_version).c_str());

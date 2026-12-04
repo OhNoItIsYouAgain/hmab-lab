@@ -120,7 +120,10 @@ reads CPU-visible VRAM, the Resizable BAR window, against pinned and pageable RA
 the `blockfill` grid with three ways of writing into VRAM against RAM + per-range or
 per-64 KiB-block copies, issued through CUDA and through Vulkan (one command per range or
 all ranges as regions of one command). `build/diag/rebar.exe info` prints the Vulkan memory types and
-whether the driver lets that memory be exported (stored in the result JSON). The
+whether the driver lets that memory be exported (stored in the result JSON). `rebar.exe` links
+the CPU phase built like `hmab.exe`'s (clang-cl, `cpu-flags.txt`); `rebar-msvc.exe` links the
+cl build of `hmab-msvc.exe` and repeats the `blockfill` grid (`diag-rebar-blockfill-msvc-*`).
+The JSON's `cpu_phase_build` names the compiler of the binary that was measured. The
 VRAM is allocated through Vulkan: the headers are vendored in `third_party/vulkan-headers`
 and the loader (`vulkan-1.dll`) comes with the NVIDIA driver, so no Vulkan SDK is needed.
 With the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home) installed,

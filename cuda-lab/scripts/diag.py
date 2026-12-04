@@ -89,9 +89,11 @@ def build():
     nvcc_host = '-Xcompiler=' + ','.join(flags['msvc'])
     sh(['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, nvcc_host, '-x', 'cu', src, '-o', OUT / f'cpu_bench-nvcc{EXE}'])
     sh(['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, nvcc_host, ROOT / 'diag' / 'zc.cu', '-o', OUT / f'zc{EXE}'])
-    # rebar: Vulkan headers vendored, loader opened at run time; the CPU phase is built by cl here.
-    sh(['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, f'-I{ROOT / "src"}', '-isystem', VULKAN, nvcc_host,
-        ROOT / 'diag' / 'rebar.cu', ROOT / 'src' / 'cpu_phase.cpp', '-o', OUT / f'rebar{EXE}'])
+    # rebar: Vulkan headers vendored, loader opened at run time. rebar-msvc: CPU phase built by
+    # cl like hmab-msvc.exe; rebar (below, needs clang-cl): built like hmab.exe.
+    rebar_nvcc = ['nvcc', '-std=c++17', '--fmad=false', f'-arch=sm_{ARCH}', inc, f'-I{ROOT / "src"}', '-isystem', VULKAN,
+                  nvcc_host, ROOT / 'diag' / 'rebar.cu']
+    sh([*rebar_nvcc, ROOT / 'src' / 'cpu_phase.cpp', '-o', OUT / f'rebar-msvc{EXE}'])
     for name, extra in [('msvc', []), ('msvc-avx2', ['/arch:AVX2'])]:
         sh(['cl', '/nologo', '/std:c++17', *flags['msvc'], *extra, inc, src,
             f'/Fe{OUT / f"cpu_bench-{name}{EXE}"}', f'/Fo{OUT}\\'])
@@ -108,6 +110,12 @@ def build():
     for name, extra in isas:
         sh([cc, '/nologo', '/std:c++17', *flags['clang-cl'], *extra, inc, src,
             f'/Fe{OUT / f"cpu_bench-{name}{EXE}"}', f'/Fo{OUT}\\'])
+    # The CPU phase of hmab.exe: the custom command in CMakeLists.txt, but /MT, nvcc's default
+    # runtime here (the runtime library does not change the code generated for the CPU phase).
+    obj = OUT / 'cpu_phase_clang.obj'
+    sh([cc, '/nologo', '/c', '/std:c++17', *flags['clang-cl'], '/MT', '/DNDEBUG', *flags['clang-cl-isa'], inc,
+        f'-I{ROOT / "src"}', ROOT / 'src' / 'cpu_phase.cpp', f'/Fo{obj}'])
+    sh([*rebar_nvcc, obj, '-o', OUT / f'rebar{EXE}'])
 
 
 def rows_of(args):
@@ -217,17 +225,45 @@ def pattern():
           'halves; rmw_staged moves each block\'s particles as contiguous float4 via shared memory), VRAM vs mapped.')
 
 
-def rebar():
-    exe = OUT / f'rebar{EXE}'
-    if not exe.is_file():
-        sys.exit('no rebar binary; run diag.py build first')
+def rebar_info(exe):
+    """rebar info as a dict, minus cpu_phase_build, which goes to the JSON's top-level field."""
     out = subprocess.run([str(exe), 'info'], capture_output=True, text=True)
     if out.returncode != 0:
         sys.exit(f'{exe} info failed:\n{out.stderr}')
     vulkan = dict(line.split('=', 1) for line in out.stdout.splitlines() if '=' in line)
+    return vulkan.pop('cpu_phase_build', 'unknown'), vulkan
+
+
+def print_blockfill(rows):
+    for r in rows:
+        print(f"  span {r['span']:>4} dirty {r['dirty']:>4} {r['threads']} thr {r['path']:17} cpu {float(r['cpu_ms']):7.3f}  "
+              f"prep {float(r['prep_ms']):6.3f}  issue {float(r['issue_ms']):7.3f}  copy {float(r['copy_ms']):8.3f}  "
+              f"total {float(r['total_ms']):8.3f} ms  ({r['copies']} copies, {float(r['copy_mb']):.1f} MB)", flush=True)
+
+
+BLOCKFILL_NOTE = (
+    'rebar blockfill (step 3d): one round of CPU writes on the blockfill grid (32 MB state, '
+    'spans 256 B / 4 KiB, dirty = fill 0.01-0.9, 64 KiB blocks), medians of 7 rounds after 1 warmup. rebar-direct: '
+    'hmab_cpu_mutate writes into CPU-visible VRAM; rebar-memcpy / rebar-nt: each span generated in an L1 buffer '
+    '(bit-identical values, checked) and copied into VRAM with memcpy / 16-byte non-temporal stores, then sfence. '
+    'cuda-*: hmab_cpu_mutate into pinned RAM, one cudaMemcpyAsync per range + stream sync; vk-*: hmab_cpu_mutate into '
+    'a Vulkan host-visible (cached) buffer, copies to a device-local buffer in one submission + fence wait, either one '
+    'vkCmdCopyBuffer per range (cmds) or all ranges as regions of one vkCmdCopyBuffer (regions). Ranges: merged '
+    'written spans (spans) or runs of dirty 64 KiB blocks (blocks), built from the slot list (prep_ms). issue_ms: '
+    'enqueueing the copies; copy_ms includes issue_ms and the wait. Times exclude the GPU integrate and any readback. ')
+
+
+def rebar():
+    # rebar: CPU phase built like hmab.exe (clang-cl); rebar-msvc: like hmab-msvc.exe (cl),
+    # run on the blockfill grid too, so the compiler's share is measured in the same session.
+    exe, exe_msvc = OUT / f'rebar{EXE}', OUT / f'rebar-msvc{EXE}'
+    if not exe.is_file():
+        sys.exit('no rebar binary (needs clang-cl); run diag.py build first')
+    build, vulkan = rebar_info(exe)
+    print(f'  cpu_phase_build: {build}', flush=True)
     for k, v in vulkan.items():
         print(f'  {k}: {v}', flush=True)
-    extra = {'vulkan': vulkan}
+    extra = {'vulkan': vulkan, 'cpu_phase_build': build}
     rows = rows_of([exe, 'bw', '--header'])
     for r in rows:
         print(f"  {r['test']:8} {r['mem']:9} {r['workload']:14} {r['threads']:>2} thr  {float(r['mb']):8.3f} MB  "
@@ -235,24 +271,19 @@ def rebar():
     write('rebar', rows, 'rebar bw (step 3d): CPU access to CPU-visible VRAM (Vulkan DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT, '
           'mapped write-combined; mem=rebar) vs pinned and pageable host memory; medians. write/read/read_nt: 16-byte '
           'sequential stores/loads/MOVNTDQA split over threads (reads of rebar over 1 MB only); count: hmab_cpu_count; '
-          'mutate: one hmab_cpu_mutate round on a 32 MB state (mb = bytes written; cpu_phase.cpp built by cl, not clang-cl); '
+          f'mutate: one hmab_cpu_mutate round on a 32 MB state (mb = bytes written; cpu_phase.cpp built by {build}); '
           'upload: the merged spans of one round copied pinned -> VRAM (cudaMemcpyAsync each + sync); copy: 64 MB in one copy. '
           'gbps = mb * 2^20 / time.', extra)
     rows = rows_of([exe, 'blockfill', '--header'])
-    for r in rows:
-        print(f"  span {r['span']:>4} dirty {r['dirty']:>4} {r['threads']} thr {r['path']:17} cpu {float(r['cpu_ms']):7.3f}  "
-              f"prep {float(r['prep_ms']):6.3f}  issue {float(r['issue_ms']):7.3f}  copy {float(r['copy_ms']):8.3f}  "
-              f"total {float(r['total_ms']):8.3f} ms  ({r['copies']} copies, {float(r['copy_mb']):.1f} MB)", flush=True)
-    write('rebar-blockfill', rows, 'rebar blockfill (step 3d): one round of CPU writes on the blockfill grid (32 MB state, '
-          'spans 256 B / 4 KiB, dirty = fill 0.01-0.9, 64 KiB blocks), medians of 7 rounds after 1 warmup. rebar-direct: '
-          'hmab_cpu_mutate writes into CPU-visible VRAM; rebar-memcpy / rebar-nt: each span generated in an L1 buffer '
-          '(bit-identical values, checked) and copied into VRAM with memcpy / 16-byte non-temporal stores, then sfence. '
-          'cuda-*: hmab_cpu_mutate into pinned RAM, one cudaMemcpyAsync per range + stream sync; vk-*: hmab_cpu_mutate into '
-          'a Vulkan host-visible (cached) buffer, copies to a device-local buffer in one submission + fence wait, either one '
-          'vkCmdCopyBuffer per range (cmds) or all ranges as regions of one vkCmdCopyBuffer (regions). Ranges: merged '
-          'written spans (spans) or runs of dirty 64 KiB blocks (blocks), built from the slot list (prep_ms). issue_ms: '
-          'enqueueing the copies; copy_ms includes issue_ms and the wait. cpu_phase.cpp built by cl. Times exclude the GPU '
-          'integrate and any readback.', extra)
+    print_blockfill(rows)
+    write('rebar-blockfill', rows, BLOCKFILL_NOTE + f'cpu_phase.cpp built by {build} (as in hmab.exe).', extra)
+    if exe_msvc.is_file():
+        build_msvc, _ = rebar_info(exe_msvc)
+        print(f'  rebar-msvc, cpu_phase_build: {build_msvc}', flush=True)
+        rows = rows_of([exe_msvc, 'blockfill', '--header'])
+        print_blockfill(rows)
+        write('rebar-blockfill-msvc', rows, BLOCKFILL_NOTE + f'cpu_phase.cpp built by {build_msvc} (as in hmab-msvc.exe); '
+              'the same grid as diag-rebar-blockfill, run right after it.', {**extra, 'cpu_phase_build': build_msvc})
 
 
 # Real hmab runs where scheduling could matter: long blocking waits (D, 1 dispatch),
