@@ -86,18 +86,17 @@ the Windows test machine.
 
 ## Validation
 
-`check` runs all six variant/policy combinations for the four original Metal
-workloads, plus three small boundary workloads (42 simulation runs total). The
-extra runs also compare every byte with a serial CPU reference using `std::fma`,
-and check exact transfer/command/fault counts against an independent integer
-model. Cases include partial downloads, zero dirty/readback/work, duplicate spans,
-uneven dispatch partitions, spans crossing page boundaries, and a partial final
-tracking page. Another 19 invocations verify invalid arguments and coherence rules.
+`make check` prints one line per check and fails on the first broken invariant. As of 2026-12-04 it runs 23 checks ([findings_0412_1640.md](../docs/work/findings_0412_1640.md)):
+- **Checksum invariant:** every variant and copy policy, including `C dual gather`, on the four protocol workloads. The workloads must give different states.
+- **Knobs that must not change the state:** `--wait spin`, `--threads 2` and `4` (with equal write-fault counts), `--gpu-reads 3`.
+- **Windows:** `--track writewatch` finds the same pages as `--track mprotect`.
+- **CPU reference and counters:** three small boundary workloads compared byte for byte with a serial CPU reference (`std::fma`), plus exact transfer, command and fault counts against an independent integer model. They cover partial downloads, zero dirty/readback/work, duplicate spans, uneven dispatch partitions, spans crossing page boundaries and a partial final tracking page.
+- **Rounds in flight:** `--inflight 1/2/4` on two workloads, one state per N across C gather, D and E; different states for different N; `--inflight 3` against the CPU reference with lagged decisions.
+- **Invalid arguments:** 23 invocations must exit with code 2.
 
-`--verify` enables the CPU reference for any small custom run, outside the measured
-section. All variants must agree within CUDA. Bit equality with Metal is not
-required by the protocol; its fast-math settings may produce different results.
-The checksum seed is kept identical to the existing Metal implementation.
+`--verify` enables the CPU reference for any small custom run, outside the measured section.
+
+Bit equality with Metal is not required by the protocol, but it has held in every preset compared so far: all rows of `gather`, `inflight` and `inflight-wide`, block and spin, carry the M1's checksums ([findings_0412_1640.md](../docs/work/findings_0412_1640.md), [findings_0412_1735.md](../docs/work/findings_0412_1735.md)).
 
 ## Page tracking on Windows
 
@@ -135,9 +134,9 @@ and the loader (`vulkan-1.dll`) comes with the NVIDIA driver, so no Vulkan SDK i
 With the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home) installed,
 `HMAB_VK_VALIDATION=1` turns on the Khronos validation layer. A full variant F
 (`--variant rebar`, the state in CPU-visible VRAM shared with CUDA) is on branch
-`wip/rebar-variant`. Driver 610.88 did not let CUDA import that memory (report
+`wip/rebar-variant`, deliberately not merged. Driver 610.88 did not let CUDA import that memory (report
 `docs/work/findings_0412_1100.md`). 621.47 does, but places the exported allocation in system RAM:
-the import works, yet the GPU reads it at PCIe speed, like zero-copy (`docs/work/findings_0412_1600.md`).
+the import works, yet the GPU reads it at PCIe speed, like zero-copy (`docs/work/findings_0412_1600.md`). On `main` the variant would carry the name of ReBAR while measuring zero-copy, so it stays on its branch until a driver places that memory in VRAM.
 
 `make diag STEP=nvapi` (step 3d-F probe) tries the D3D12 route: CPU-visible VRAM from
 NVIDIA's NVAPI extension (headers and import library vendored in `third_party/nvapi`, MIT),
@@ -147,8 +146,8 @@ but D3D12 does not share CPU-accessible heaps, so CUDA cannot import it (report
 
 ## Measurements and interpretation
 
-The seven preset names match Metal: `ab`, `rounds`, `state`, `recomp`, `dispatches`,
-`crossover`, `latency` (including protocol updates from commit `901f909`).
+Preset names and grids match Metal row for row; the list is in
+[`../docs/hmab-protocol.md`](../docs/hmab-protocol.md#presets-make-sweep-preset). The original seven are described here:
 `ab` covers all NVIDIA policies; `rounds`/`state` cover full copies, spans, zero-copy,
 and GPU-only. `dispatches` includes full copies, zero-copy and GPU-only. `crossover`
 uses Metal's identical dirty/readback grid with full copies, spans, zero-copy and
@@ -179,9 +178,10 @@ Rows are saved as each run completes, so interrupted sweeps retain completed run
 - Particle alignment is 16 bytes, matching Metal `float4`. Integration explicitly
   loads and stores two `float4` vectors per particle; generated PTX was checked for
   vector memory operations. This matters particularly for PCIe mapped memory.
-- No graphs, batching/scatter-copy optimization, or concurrent encoding is used;
-  each requested integration dispatch and each merged copy range remains an API
-  operation. Windows WDDM scheduling and background load can affect small dispatches.
+- No CUDA graphs or concurrent encoding are used. Under `--upload spans` each merged copy
+  range is one `cudaMemcpyAsync`; `--upload gather` moves all ranges with one kernel per
+  round instead (added 2026-12-04). `--inflight N` keeps N rounds queued (added 2026-12-04).
+  Windows WDDM scheduling and background load can affect small dispatches.
 - Cross-machine frame times include different CPUs, drivers and OS behavior.
   Compare the Metal A/B experiment separately from the M1/RTX system comparison.
 
@@ -192,6 +192,12 @@ under load.
 
 
 ## First measurements (2026-12-03)
+
+> **Historical.** These are the lab's first runs. Two later fixes to the benchmark itself make their PC numbers obsolete:
+> - The CPU phase was then compiled by MSVC, 4.3x slower than the clang-cl build used since 2026-12-04 (`docs/work/findings_0312_2350.md`).
+> - The zero-copy kernel stored half lines over PCIe, 10-20x too slow. D's 715 ms here is about 68 ms after the fix (`docs/work/findings_0412_0810.md`).
+>
+> The interpretation below is from that day. In particular, the "small-copy overhead" turned out to be the cost of one `cudaMemcpyAsync` call per range (~2 us), not of the bytes. One gather kernel per round removes it (`docs/work/findings_0412_1130.md`). For current results see [`../docs/summary.md`](../docs/summary.md) and the [README](../README.md).
 
 Historical CSV/JSON files are preserved byte for byte. Their source and executable
 hashes describe the measurement builds from before the lab was renamed.
