@@ -1,0 +1,7 @@
+label,chip,variant,upload,download,track,wait,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum
+C dual spans,NVIDIA GeForce RTX 3090,dual,spans,readback,-,spin,1.00,32,16,0.0500,256,0.0500,16384,1,60,19.4863,20.8008,51.32,0.2954,0.1729,4.7687,14.4799,14.0916,1.562,1.600,6119,0,1dc1abc01e63de32
+D zerocopy,NVIDIA GeForce RTX 3090,zerocopy,-,-,-,spin,1.00,32,16,0.0500,256,0.0500,16384,1,60,4.5449,4.8731,220.03,0.5944,0.0000,0.0790,3.8133,3.1594,0.000,0.000,0,0,1dc1abc01e63de32
+E gpu,NVIDIA GeForce RTX 3090,gpu,-,-,-,spin,1.00,32,16,0.0500,256,0.0500,16384,1,60,0.4409,0.4476,2268.09,0.0000,0.0000,0.3497,0.0894,0.3924,0.000,0.000,0,0,1dc1abc01e63de32
+C dual spans,NVIDIA GeForce RTX 3090,dual,spans,readback,-,spin,4.00,32,16,0.0500,256,0.0500,16384,1,60,67.5744,68.0513,14.80,1.1546,0.8445,44.0108,19.5087,56.2737,6.242,6.400,24362,0,422cbbfee6d953b7
+D zerocopy,NVIDIA GeForce RTX 3090,zerocopy,-,-,-,spin,4.00,32,16,0.0500,256,0.0500,16384,1,60,112.3205,112.5195,8.90,1.4861,0.0000,0.1027,109.9299,108.2849,0.000,0.000,0,0,422cbbfee6d953b7
+E gpu,NVIDIA GeForce RTX 3090,gpu,-,-,-,spin,4.00,32,16,0.0500,256,0.0500,16384,1,60,0.4883,0.5162,2047.92,0.0000,0.0000,0.1053,0.3860,0.4550,0.000,0.000,0,0,422cbbfee6d953b7
