@@ -34,6 +34,7 @@ Answer the questions in order.
   In every workload where gather was measured it was the fastest strategy or within 10% of it: 37 of 37 with a blocking wait, 13 of 13 with a spinning wait.
   - The largest gap is 1.08x behind zero-copy. That was with 90% scattered 256-byte writes, where the gather run also downloaded the whole state and zero-copy downloads nothing.
   - On the `crossover` grid (8 exchanges, 64 KiB spans) gather beat zero-copy 1.12-6.76x and tied it at 50% writes with full readback.
+  - **The API decides how much gather matters.** In CUDA each range is its own ~1.5 us call, so per-range copies cost up to 13.6x of gather's frame. In Vulkan one `vkCmdCopyBuffer` takes all ranges as regions at ~0.03-0.04 us each: per-range copies stay within 1.27x of gather, and within 10% from 4 KiB ranges up ([findings_0412_2130](work/findings_0412_2130.md)). D3D12's `CopyBufferRegion`, one range per call, is not measured.
 - **b. It does not know, but can track.** Use `GetWriteWatch`, then 2a.
   - In the `tracking` grid it was faster than catching write faults in 16 of 16 workloads (1.05-1.35x).
   - Against a known list it cost 1.04-1.98x of the frame. Write faults cost 1.19-2.27x and stop scaling at 2-4 writer threads ([summary, section 5](summary.md#5-finding-what-changed-is-the-expensive-part)).
