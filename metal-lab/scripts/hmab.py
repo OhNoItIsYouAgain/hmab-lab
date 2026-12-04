@@ -95,6 +95,13 @@ def check():
     ok = set(reads.values()) == {seen[" ".join(case)]}
     failed |= not ok
     print(f"{'OK  ' if ok else 'FAIL'} --gpu-reads 3, {' '.join(case)}: {sorted(set(reads.values()))}", flush=True)
+    # A state that ends inside a tracking page larger than the OS page: protection must stay
+    # inside the host mapping (review of a6a2a56, item 1; it crashed with SIGBUS before).
+    tail = ["--state-mb", "0.10", "--span", "96", "--dirty", "0.7", "--readback", "0.13", "--dispatches", "13", "--page", "65536"]
+    sums = {name: run(base + tail + v)["checksum"] for name, v in CHECKED.items()}
+    ok = len(set(sums.values())) == 1
+    failed |= not ok
+    print(f"{'OK  ' if ok else 'FAIL'} partial final tracking page, {' '.join(tail)}: {sorted(set(sums.values()))}", flush=True)
     # Rounds in flight: one state per N across variants, different states for different N
     # (the CPU decides on older GPU results), and the extra knobs must not change it.
     for case in CHECK_CASES[:2]:

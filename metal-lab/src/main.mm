@@ -478,8 +478,9 @@ struct Run {
                 shared = staging;
                 break;
             case Variant::Dual: {
-                size_t os_page = (size_t)getpagesize();
-                host_len = (sh.bytes + os_page - 1) / os_page * os_page;
+                // Whole tracking pages (--page is a multiple of the OS page): mprotect and the fault
+                // handler work on whole --page pages, so they must never reach past the mapping.
+                host_len = (sh.bytes + c.page - 1) / c.page * c.page;
                 void* mem = mmap(nullptr, host_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
                 if (mem == MAP_FAILED) die("mmap %zu bytes failed", host_len);
                 host_mem = (uint8_t*)mem;
