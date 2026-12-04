@@ -12,6 +12,7 @@ Strategy names follow the protocol's variants:
 - **C**: pinned RAM plus VRAM, with copies.
 - **gather**: exact ranges, moved by one kernel per exchange.
 - **D**: zero-copy, the GPU reads and writes host memory over PCIe.
+- **F**: the state in VRAM that the CPU can address through resizable BAR (vulkan-lab only); the CPU writes it in place.
 
 ## The rule
 
@@ -41,6 +42,8 @@ Answer the questions in order.
   - one GPU pass per exchange and fewer than 4,000 dispatches: zero-copy;
   - otherwise a full copy both ways.
 
+  Zero-copy here means CUDA's mapped pinned memory. Through Vulkan on the same driver, shader stores into CPU-cached host memory ran ~40x slower, so the choice depends on the API ([findings_0412_2105](work/findings_0412_2105.md), finding 3).
+
   Within these two options the rule matched 24 of 24 workloads with a blocking wait and 18 of 18 with a spinning wait. The threshold of 4,000 dispatches comes from the same grid. This is the class where unified memory wins most: against the M1, the faster of the two gives 15 / 23 / 5 (M1 / tie / PC; [summary, section 1](summary.md#1-how-the-transfer-strategy-changes-frame-time)).
 
 **3. Must the CPU see the result of the exchange it has just submitted?**
@@ -51,10 +54,16 @@ Answer the questions in order.
   - The miss is the tiny state, 1 MB exchanged 32 times per frame with a spinning wait, which wants N = 16 (1.29x).
 - Tracked writes (2b) with rounds in flight are not measured.
 
-**4. Data the CPU writes and never reads back:** the CPU can write it straight into VRAM through resizable BAR.
-- In the Vulkan diagnostic this beat every copy path in 30 of 36 `blockfill` cases.
-- It loses with four threads writing 4 KiB spans over a third of the state or more.
-- It is not measured inside the frame benchmark, and CUDA cannot use it on Windows 10 ([summary](summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram)).
+**4. Does the CPU read back little or nothing of the state?** Then put the state in BAR VRAM and let the CPU write it in place (F).
+- Measured in the frame, vulkan-lab preset `rebar`: 30 workloads, both wait modes, one CPU writer thread ([findings_0412_2120](work/findings_0412_2120.md)).
+- **No readback:** F beat the best copy path (C spans or C gather) in 21 of 21 workloads, by 1.11-1.62x. The largest gains came with scattered 256-byte writes (1.22-1.62x). The CPU's writes through the BAR cost about what writes into RAM cost: the CPU time is at most 9% above C gather's.
+- **A quarter or half of the state read back:** a tie by the 10% rule, F 0.94-1.09x of the best copy path.
+- **The whole state read back, with writes over 20% of it or more:** gather wins by 1.10-1.22x. The CPU must not read BAR memory (below 0.1 GB/s). So F writes every span that falls in the readback prefix twice, into VRAM and into a host copy, and copies the prefix down after every exchange.
+- Limits:
+  - Not measured with several writer threads. The diagnostic without GPU work lost there: four threads writing 4 KiB spans over a third of the state or more, because RAM takes writes at 30 GB/s and the BAR at 10.5 GB/s ([summary](summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram)).
+  - CUDA cannot use this memory on Windows 10. D3D12's `GPU_UPLOAD` heaps are the D3D12 form; they are not measured.
+  - Not measured with rounds in flight.
+  - Not checked by `make decide`, which reads cuda-lab results.
 
 **5. How the CPU waits barely changes the PC's choice.** The copy paths move 1-7% between a blocking and a spinning wait. It matters on the M1 (below).
 
@@ -89,6 +98,6 @@ That is 53 workloads with a blocking wait and 13 with a spinning wait. In most o
 ## What this map does not cover
 
 - **Tracked writes with rounds in flight.** An emulator has to find its writes and would still like to keep rounds in flight. This is not measured.
-- **Writing straight into VRAM inside a frame,** and the cost of one D3D12 `CopyBufferRegion`. Both need a Vulkan or D3D12 lab.
+- **D3D12:** the cost of one `CopyBufferRegion`, and `GPU_UPLOAD` heaps (question 4 in D3D12). Both need a D3D12 lab. Vulkan's answer to question 4 is above.
 - **Data the GPU writes and the CPU reads only in part.** The benchmark downloads a readback prefix. It does not find which of the GPU's writes the CPU will read, and it does not fetch them on demand.
 - **Other hardware:** newer GPUs, PCIe 5.0, larger Apple chips.
