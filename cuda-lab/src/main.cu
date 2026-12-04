@@ -27,15 +27,16 @@
 #include "hmab_pool.h"  // hmab_align_slots: thread ranges on tracking page boundaries
 #include "hmab_spec.h"
 #include "cpu_phase.h"  // Particle and the CPU half of the contract (separate host compiler)
+#include "rebar.h"      // variant rebar: CPU-visible VRAM from Vulkan (step 3d)
 static_assert(sizeof(Particle) == HMAB_PARTICLE_BYTES, "particle layout must match the spec");
 
-enum class Variant { Dual, ZeroCopy, Gpu };
+enum class Variant { Dual, ZeroCopy, Gpu, Rebar };
 enum class Upload { Full, Spans, Pages };
 enum class Download { Full, Readback };
 enum class Track { Soft, Mprotect, Writewatch };
 enum class Wait { Block, Spin };
 
-static const char* kVariantNames[] = {"dual", "zerocopy", "gpu"};
+static const char* kVariantNames[] = {"dual", "zerocopy", "gpu", "rebar"};
 static const char* kUploadNames[] = {"full", "spans", "pages"};
 static const char* kDownloadNames[] = {"full", "readback"};
 static const char* kTrackNames[] = {"soft", "mprotect", "writewatch"};
@@ -132,7 +133,8 @@ static size_t byte_size(const char* v) {
 static void usage() {
     printf(
         "usage: hmab [options]\n"
-        "  --variant dual|zerocopy|gpu  C: pinned RAM+VRAM, D: mapped RAM, E: GPU only (default dual)\n"
+        "  --variant dual|zerocopy|gpu|rebar  C: pinned RAM+VRAM, D: mapped RAM, E: GPU only,\n"
+        "                           F: CPU-visible VRAM (Resizable BAR, via Vulkan) (default dual)\n"
         "  --state-mb N             shared simulation state size (default 64)\n"
         "  --rounds N               CPU<->GPU exchanges per frame (default 8)\n"
         "  --work N                 GPU integration steps per particle (default 16)\n"
@@ -500,6 +502,8 @@ struct Run {
     std::vector<Range> ranges;
     std::vector<uint8_t> page_bits;
     FaultTracker tracker;
+    RebarMemory rebar;                         // --variant rebar: Vulkan allocation, mapped for the CPU
+    cudaExternalMemory_t rebar_ext = nullptr;  // ... imported into CUDA as `device`
 #ifdef _WIN32
     std::vector<void*> watched;  // GetWriteWatch output, one entry per OS page
 #endif
@@ -510,7 +514,10 @@ struct Run {
         if (counters) cudaFree(counters);
         if (read_out) cudaFree(read_out);
         if (device && c.variant != Variant::ZeroCopy) cudaFree(device);
-        if (registered) {
+        if (c.variant == Variant::Rebar) {
+            if (rebar_ext) cudaDestroyExternalMemory(rebar_ext);
+            rebar_free(rebar);  // Vulkan side after CUDA has released its import
+        } else if (registered) {
             cudaHostUnregister(host);
 #ifdef _WIN32
             VirtualFree(host, 0, MEM_RELEASE);
@@ -535,6 +542,8 @@ struct Run {
 #endif
             CUDA(cudaHostRegister(host, host_len, cudaHostRegisterDefault));
             registered = true;
+        } else if (c.variant == Variant::Rebar) {
+            import_rebar();
         } else {
             unsigned flags = c.variant == Variant::ZeroCopy ? cudaHostAllocMapped : cudaHostAllocDefault;
             CUDA(cudaHostAlloc((void**)&host, sh.bytes, flags));
@@ -543,7 +552,7 @@ struct Run {
         if (c.variant == Variant::ZeroCopy) {
             if (!g.prop.canMapHostMemory) die("device cannot map host memory");
             CUDA(cudaHostGetDevicePointer((void**)&device, host, 0));
-        } else {
+        } else if (c.variant != Variant::Rebar) {  // rebar: cpu_init wrote the VRAM directly
             CUDA(cudaMalloc((void**)&device, sh.bytes));
             CUDA(cudaMemcpyAsync(device, host, sh.bytes, cudaMemcpyHostToDevice, g.stream));
             CUDA(cudaStreamSynchronize(g.stream));
@@ -560,6 +569,37 @@ struct Run {
             tracker.page = c.page; tracker.dirty = page_bits.data();
             install_tracker(tracker); tracking = true;
         }
+    }
+    // --variant rebar: Vulkan allocates and maps CPU-visible VRAM (rebar.cpp), CUDA imports
+    // the exported handle; host and device then address the same VRAM.
+    void import_rebar() {
+        char err[256];
+        if (!rebar_alloc(sh.bytes, (const unsigned char*)g.prop.uuid.bytes, rebar, err, sizeof err))
+            die("--variant rebar: %s", err);
+        cudaExternalMemoryHandleDesc hd{};
+#ifdef _WIN32
+        hd.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+        hd.handle.win32.handle = rebar.win32_handle;
+#else
+        hd.type = cudaExternalMemoryHandleTypeOpaqueFd;
+        hd.handle.fd = rebar.fd;
+#endif
+        hd.size = rebar.alloc_bytes;
+        hd.flags = rebar.dedicated ? cudaExternalMemoryDedicated : 0;
+        cudaError_t e = cudaImportExternalMemory(&rebar_ext, &hd);
+#ifdef _WIN32
+        CloseHandle(rebar.win32_handle);  // CUDA does not take ownership of Win32 handles
+        rebar.win32_handle = nullptr;
+#else
+        if (e != cudaSuccess) close(rebar.fd);  // on success the fd belongs to CUDA
+        rebar.fd = -1;
+#endif
+        CUDA(e);
+        cudaExternalMemoryBufferDesc bd{};
+        bd.offset = 0;
+        bd.size = sh.bytes;
+        CUDA(cudaExternalMemoryGetMappedBuffer((void**)&device, rebar_ext, &bd));
+        host = (Particle*)rebar.host;
     }
     // --gpu-reads N: N-1 read-only passes over the state; the integrate pass is the N-th.
     void launch_reads() {
@@ -761,6 +801,7 @@ int main(int argc, char** argv) {
         printf("HMAB cuda-lab  %s  CUDA runtime=%d driver=%d  variant=%s upload=%s download=%s track=%s wait=%s threads=%d gpu_reads=%d\n",
                g.prop.name, runtime, driver, kVariantNames[(int)c.variant], up, down, track, kWaitNames[(int)c.wait], c.threads, c.gpu_reads);
         printf("cpu phase build: %s\n", hmab_cpu_build());
+        if (c.variant == Variant::Rebar) printf("rebar: %s\n", run.rebar.info);
         printf("state %.1f MB (%u particles), rounds %d, work %d, dirty %.3f x %zu B spans (%u/round), readback %.3f, dispatches %d\n",
                (double)sh.bytes / kMB, sh.particles, c.rounds, c.work, c.dirty, c.span, sh.spans, c.readback, c.dispatches);
         printf("frame median %.3f ms  p95 %.3f ms  (%.1f fps, %d frames)\n", med, p95, 1000.0 / med, c.frames);

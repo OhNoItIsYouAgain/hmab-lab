@@ -2,11 +2,23 @@
 #include "cpu_phase.h"
 
 #include <memory>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
 
 #include "hmab_pool.h"
 #include "hmab_spec.h"
 
 static_assert(sizeof(Particle) == HMAB_PARTICLE_BYTES, "particle layout must match the spec");
+
+// Variant rebar writes the state through a write-combining mapping of VRAM. A store fence
+// drains this core's write-combining buffers, so all writes are posted to the GPU before
+// the main thread submits GPU work. On cached memory (every other variant) it costs ~nothing.
+static inline void drain_writes() {
+#if defined(__x86_64__) || defined(_M_X64)
+    _mm_sfence();
+#endif
+}
 
 void hmab_cpu_init(Particle* st, uint32_t n) {
     for (uint32_t p = 0; p < n; ++p)
@@ -14,6 +26,7 @@ void hmab_cpu_init(Particle* st, uint32_t n) {
             st[p].pos[k] = hmab_spawn(p, HMAB_INIT_FRAME, 0, k);
             st[p].vel[k] = hmab_spawn(p, HMAB_INIT_FRAME, 0, k + 4);
         }
+    drain_writes();
 }
 
 // Spans of (f, r) whose slot lies in [lo, hi); slots[i] is written for those spans only.
@@ -53,6 +66,7 @@ void hmab_cpu_mutate(Particle* st, const CpuShape& sh, uint32_t f, uint32_t r, u
         uint32_t lo, hi;
         hmab_part_range(t, pool.size(), sh.slots, sh.align_slots, &lo, &hi);
         mutate_range(st, sh, f, r, slots, lo, hi);
+        drain_writes();  // in each worker: the fence acts on the writing core's buffers
     });
 }
 

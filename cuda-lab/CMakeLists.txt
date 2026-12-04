@@ -13,6 +13,10 @@ project(hmab_cuda LANGUAGES CXX CUDA)
 # Elsewhere both are built by the regular C++ compiler.
 set(HMAB_COMMON ${CMAKE_CURRENT_SOURCE_DIR}/../common)
 set(HMAB_CPU_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/cpu_phase.cpp)
+# Variant rebar (src/rebar.cpp): Vulkan headers vendored in third_party, the loader
+# (vulkan-1.dll / libvulkan.so.1) is opened at run time, so nothing to link.
+set(HMAB_REBAR_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/rebar.cpp)
+set(HMAB_VULKAN_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/vulkan-headers/include)
 
 # CPU-phase flags come from cpu-flags.txt, shared with scripts/diag.py (make diag).
 # Lines "name: flags" become HMAB_FLAGS_<NAME> (clang-cl-isa -> HMAB_FLAGS_CLANG_CL_ISA).
@@ -34,6 +38,10 @@ endforeach()
 
 function(hmab_target name)
     target_include_directories(${name} PRIVATE ${HMAB_COMMON} ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_include_directories(${name} SYSTEM PRIVATE ${HMAB_VULKAN_INCLUDE})
+    if(NOT WIN32)
+        target_link_libraries(${name} PRIVATE ${CMAKE_DL_LIBS})
+    endif()
     set_target_properties(${name} PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17
         CXX_STANDARD_REQUIRED YES CUDA_STANDARD_REQUIRED YES)
     target_compile_options(${name} PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
@@ -62,13 +70,13 @@ if(MSVC)
         DEPENDS ${HMAB_CPU_SRC} ${CMAKE_CURRENT_SOURCE_DIR}/src/cpu_phase.h ${HMAB_COMMON}/hmab_spec.h ${HMAB_FLAGS_FILE}
         COMMENT "clang-cl ${HMAB_FLAGS_CLANG_CL_ISA} cpu_phase.cpp" VERBATIM)
     set_source_files_properties(${HMAB_CPU_OBJ} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-    add_executable(hmab src/main.cu ${HMAB_CPU_OBJ})
-    add_executable(hmab-msvc src/main.cu ${HMAB_CPU_SRC})
+    add_executable(hmab src/main.cu ${HMAB_CPU_OBJ} ${HMAB_REBAR_SRC})
+    add_executable(hmab-msvc src/main.cu ${HMAB_CPU_SRC} ${HMAB_REBAR_SRC})
     hmab_target(hmab-msvc)
-    # Only cpu_phase.cpp is CXX in hmab-msvc; main.cu keeps nvcc's host flags.
+    # CXX in hmab-msvc: cpu_phase.cpp (and rebar.cpp, untimed setup); main.cu keeps nvcc's host flags.
     target_compile_options(hmab-msvc PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${HMAB_FLAGS_MSVC}>")
 else()
-    add_executable(hmab src/main.cu ${HMAB_CPU_SRC})
+    add_executable(hmab src/main.cu ${HMAB_CPU_SRC} ${HMAB_REBAR_SRC})
 endif()
 hmab_target(hmab)
 

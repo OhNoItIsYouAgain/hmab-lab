@@ -47,9 +47,9 @@ PY ?= python3
 BIN := build/hmab
 
 all: $(BIN)
-$(BIN): src/main.cu src/cpu_phase.cpp src/cpu_phase.h ../common/hmab_spec.h
+$(BIN): src/main.cu src/cpu_phase.cpp src/cpu_phase.h src/rebar.cpp src/rebar.h ../common/hmab_spec.h
 	mkdir -p build
-	$(NVCC) -std=c++17 -O2 --fmad=false -arch=sm_$(ARCH) -I../common -Isrc src/main.cu src/cpu_phase.cpp -o $@ -lpthread
+	$(NVCC) -std=c++17 -O2 --fmad=false -arch=sm_$(ARCH) -I../common -Isrc -isystem ../third_party/vulkan-headers/include src/main.cu src/cpu_phase.cpp src/rebar.cpp -o $@ -lpthread -ldl
 run: all
 	$(BIN) $(ARGS)
 check: all
