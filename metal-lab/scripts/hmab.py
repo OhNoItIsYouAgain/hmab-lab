@@ -213,7 +213,9 @@ def sweep(preset, frames=60, warmup=10, wait="block"):
 
     # Retained performance: GPU-only frame time / variant frame time for the same workload.
     def key(r):
-        return (r["state_mb"], r["rounds"], r["dirty"], r["span"], r["readback"], r["dispatches"], r["inflight"])
+        # Every axis a preset varies, so that E is matched per row (gpureads varies gpu_reads).
+        return (r["state_mb"], r["rounds"], r["dirty"], r["span"], r["readback"], r["dispatches"], r["inflight"],
+                r["threads"], r["gpu_reads"])
 
     base = {key(r): float(r["frame_ms_med"]) for r in rows if r["variant"] == "gpu"}
     hdr = ["label", "state_mb", "rounds", "dispatches"] + COLUMNS + ["retained"]
