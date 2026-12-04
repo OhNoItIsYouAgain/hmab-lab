@@ -63,6 +63,14 @@ This holds for one `cudaMemcpyAsync` call (PC) or one blit (M1) per range. In Vu
 
 Details: [work/findings_0412_0005.md](work/findings_0412_0005.md), [work/findings_0412_0130.md](work/findings_0412_0130.md).
 
+### Skipping the copy: the CPU writes straight into VRAM
+
+With Resizable BAR on, the PC's CPU can address all of the 3090's VRAM. One CPU thread writes into it at ~10.7 GB/s, but more threads do not make it faster (~10.5 GB/s on 2-8), while writes into RAM scale to 30 GB/s on four threads. CPU reads from VRAM run at 0.03-0.09 GB/s, so this only suits data the CPU writes and does not read back; readback stays a copy.
+
+On the `blockfill` grid (32 MB, scattered 256-byte or 4 KiB writes, one round of CPU writes plus the upload, no GPU work), writing straight into VRAM beat the fastest copy path tried - CUDA or Vulkan, per range or per block - in 31 of 36 cases, by 1.14-5.5x, and in every case with one writer thread (1.4-5.5x). It tied in three cases and lost in two (0.82x and 0.78x): four threads writing 4 KiB spans over half the state or more, where writing RAM at 30 GB/s and copying is faster than writing VRAM at 10.5 GB/s.
+
+CUDA cannot use this memory on Windows 10 (driver 610.88 does not export it), so it was measured with Vulkan, outside the frame benchmark; a frame-level variant is not measured. [ReBAR measurements](work/findings_0412_1120.md), [first run and Vulkan details](work/findings_0412_1100.md)
+
 ## 5. Finding what changed is the expensive part
 
 <p align="center"><img src="figures/tracking.svg" width="900"></p>
