@@ -2,48 +2,73 @@
 
 <p align="center"><img src="docs/cuda-metal.png" width="450"></p>
 
-**The same 32 MB workload took 16.7 ms per frame on an Apple M1 using shared memory. On a PC with an RTX 3090 it took 26.9 ms with a full copy in each direction per exchange, or 3.9 ms when the PC uploaded only the changed ranges.** In this test the CPU issued writes totalling 5% of the state per exchange, read nothing back and used a blocking wait. Both PC variants kept the entire state in VRAM.
+**Keeping one state in sync between a CPU and a GPU costs per operation, not per byte.** On a PC with an RTX 3090, the most scattered workload in this benchmark fell from 287 ms to 26 ms per frame once two operations were removed. The first was one copy call per changed range; the second was the sort that builds the list of those ranges. The same two steps took an Apple M1 from 160 ms to 46 ms. Its unified memory needs 38 ms on that workload without copying at all.
 
-Across 43 matched comparisons from five presets, the PC with a full copy both ways was slower than the M1 in 37, tied in five and faster in one (1,000 GPU dispatches per exchange). Copying only the changed ranges put the PC ahead while the CPU wrote and read back less than about the whole state per exchange with a blocking wait, and less than about 55-70% of it with a spinning wait.
+Unified memory still wins where the PC copies the whole state every exchange: across 43 matched comparisons the M1 was faster in 37, tied in five and lost one. A PC that copies only what changed, cheaply, wins wherever the CPU touches less than about the whole state per exchange (with a blocking wait; about half to two thirds of it with a spinning wait).
 
-If the application cannot identify the changes, the GPU can also work directly in host memory over PCIe. In the `rounds` test, with scattered writes and full CPU readback, this brought the PC within 6% of the M1 at all six exchange counts under both wait modes. In `crossover` it tied the M1 in eight of 12 workloads and lost four with a blocking wait, and lost all 12 with a spinning wait. [Results by strategy](docs/summary.md#1-how-the-transfer-strategy-changes-frame-time)
+## The story in one workload
 
-## 1. What does a full copy cost?
+32 MB of state. Each exchange the CPU issues 256-byte writes totalling 90% of the state, about 126,000 ranges per frame. Four exchanges per frame, and the whole state goes back to the CPU. Frame time:
+
+| Step | What it removed | PC, RTX 3090 | M1, private copy |
+|---|---|---:|---:|
+| One copy call per changed range | - | 287 ms | 160 ms |
+| One gather kernel per exchange copies every range | ~2 us per `cudaMemcpyAsync`; ~0.8 us of CPU encoding per Metal blit | 51 ms | 59 ms |
+| Range list from a bitmap of written slots instead of a sort | the sort: 26.5 ms per frame on the PC, 13 ms on the M1 | **26 ms** | **46 ms** |
+
+Each step showed only after the one before it. With one copy call per range, the bitmap alone moves the PC from 287 ms to 259 ms: the calls still dominate. What is left after both steps is the CPU's own writes and the waiting. Rounds in flight address the waiting (below).
+
+The same workload by other routes:
+- whole 64 KiB blocks: 29 ms on the PC, 50 ms on the M1;
+- the M1's shared memory with no copy at all: 38 ms;
+- the PC's GPU reading host memory directly (zero-copy): 24 ms. That is a tie with the last step here, because the GPU passes over the data once per exchange; zero-copy loses as soon as it passes more often ([paths already walked](#paths-already-walked)).
+
+This is the most scattered row of the grid, so it shows the largest gains. With 4 KiB writes the same steps go 38 -> 23 -> 21 ms on the PC and 37 -> 31 -> 30 ms on the M1. [Gather](docs/work/findings_0412_1205.md), [bitmap](docs/work/findings_0412_1620.md), [M1 side](docs/work/findings_0412_1520.md)
+
+Before these steps, two fixes went into the benchmark itself, not into the problem: compiling the PC's CPU phase with clang instead of MSVC (4.3x, [details](docs/work/findings_0312_2350.md)), and storing whole lines in the zero-copy kernel (10-20x, [details](docs/work/findings_0412_0810.md)).
+
+## Unified memory against a discrete GPU
 
 <p align="center"><img src="docs/figures/crossover.svg" width="900"></p>
 
-Each panel shows the same 12 combinations of CPU writes and readback, with eight exchanges per frame. The black dots compare the M1 with a PC that uploads and downloads all 32 MB each time. The hollow dots compare it with a PC that uploads changed ranges and downloads the requested prefix. With a blocking wait, that second strategy gives the PC eight wins, three ties and one loss. With a spinning wait it gives four of each.
+Each panel shows the same 12 combinations of CPU writes and readback, with eight exchanges per frame.
+- **Black dots:** the M1 against a PC that uploads and downloads all 32 MB each time. That PC loses or ties in every case.
+- **Hollow dots:** a PC that uploads only the changed ranges and downloads the requested prefix. It wins eight, ties three and loses one with a blocking wait, and four of each with a spinning wait.
 
-## 2. When is a copy worth its cost?
+How the CPU waits matters on the M1: a sleeping thread wakes up ~0.4-0.5 ms later after every exchange. [Results by strategy](docs/summary.md#1-how-the-transfer-strategy-changes-frame-time)
 
-<p align="center"><img src="docs/figures/gpureads.svg" width="900"></p>
+**When the CPU stops waiting for every exchange.** With several rounds in flight, as in the emulator this project started from, the M1's fixed cost per exchange mostly disappears. With 1 MB exchanged 32 times per frame, the PC's lead shrinks from 6.5x to 1.7x. But overlapping rounds also take away unified memory's "no copy": the CPU cannot write state the GPU is still working on, so the M1 stages its writes too. This test covers small writes the CPU knows about, where the PC leads 1.9-4.3x. Near-full touch and tracked writes are not measured in this mode yet. [Rounds in flight](docs/summary.md#rounds-in-flight-the-cpu-stops-waiting-for-every-exchange)
 
-In `gpureads` the CPU writes once per frame with no readback. At 4 MB and above, copying changes to VRAM already beats PC zero-copy at one GPU read. More reads reuse that copy. On the M1 a private copy starts paying off at roughly 4-8 reads. Transfer size matters too: in `blockfill`, a single copy of a 64 KiB block can beat thousands of bytes spread across many small CUDA or Metal copy calls - but that depends on how the copies are issued (section 4). [GPU reads and copy granularity](docs/summary.md#3-read-data-in-place-or-copy-it-first)
+## Paths already walked
 
-## 3. How much does write tracking cost?
+Each of these was measured on both machines where it applies; the link has the numbers. They are here so they need not be explored again.
 
-<p align="center"><img src="docs/figures/tracking.svg" width="900"></p>
+- **Copying the whole state both ways.** It loses to the M1 in 37 of 43 comparisons. This is where PCIe bandwidth shows most: a 64 MB round trip costs ~2.6 ms per exchange. [Summary](docs/summary.md#1-how-the-transfer-strategy-changes-frame-time)
+- **Letting the GPU read host memory over PCIe (zero-copy).** It ties only when the GPU passes over the data once per exchange. At 4 MB and up it loses to a copy into VRAM from the first extra read (chart below). With rounds in flight it crosses PCIe twice and is the slowest PC variant. [Summary](docs/summary.md#3-read-data-in-place-or-copy-it-first)
 
-In the tracking test, catching write faults costs microseconds per page. Frame time falls until 2-4 writer threads and rises again at eight on both machines. On Windows, the fastest tested tracking method was `GetWriteWatch`, from 9.1 ms per frame with one writer to 2.3 ms with eight.
+  <p align="center"><img src="docs/figures/gpureads.svg" width="900"></p>
 
-## 4. What changes with Vulkan or D3D12?
+- **Copying whole 64 KiB blocks instead of exact ranges.** It wins only while each range is its own copy call. With one gather kernel and a bitmap-built list, exact ranges win at every fill on the PC (1.11-1.76x) and win or tie on the M1. [Summary](docs/summary.md#4-copy-coarsely)
+- **Catching write faults to find what changed.** It costs microseconds per page and stops scaling at 2-4 writer threads on both machines. Windows' `GetWriteWatch` takes no faults, scales, and was the cheapest tracker in every case (chart below). [Summary](docs/summary.md#5-finding-what-changed-is-the-expensive-part)
 
-The frame benchmark runs on CUDA and Metal; an emulator on Windows runs on D3D12 or Vulkan. The PC side was therefore also probed with Vulkan and D3D12 diagnostics, on Windows 10 with official drivers only.
+  <p align="center"><img src="docs/figures/tracking.svg" width="900"></p>
 
-- **Copy calls, not bytes, made small copies expensive.** One `cudaMemcpyAsync` or Metal blit per range costs ~1-2 us. A range costs ~0.06 us as a region of one Vulkan copy and 0.02-0.06 us when one gather kernel per round moves all ranges (CUDA or Metal). With cheap ranges and a range list built from a bitmap instead of a sort, copying exactly what changed beat whole 64 KiB blocks at every fill measured on the PC (1.11-1.76x) and won or tied on the M1.
-- **With Resizable BAR the CPU can skip the copy** and write straight into VRAM: ~11 GB/s from one thread, no faster with more. On the `blockfill` grid that beat every copy path tried in 30 of 36 cases and in all 18 with one writer thread; it lost when four threads rewrote a third of the state or more in 4 KiB spans. CPU reads from VRAM run below 0.1 GB/s, so it only suits data the CPU writes and does not read back.
-- **Only the graphics APIs reach that memory.** Vulkan and D3D12 (through NVIDIA's NVAPI) give the CPU a pointer into VRAM on Windows 10. CUDA cannot use it. NVIDIA driver 610.88 did not export that memory to CUDA. Driver 621.47 does, but places the exported allocation in system RAM, so CUDA gets zero-copy, not VRAM. D3D12 does not share CPU-visible heaps at all, on Windows 11 either.
-- **Open:** the cost of one D3D12 `CopyBufferRegion`, which decides the copy-granularity answer for a D3D12 emulator, is not measured. A Vulkan lab running the full workload is deferred until that number is known.
+- **Resizable BAR: the CPU writes straight into VRAM.** It manages ~11 GB/s from one thread and no more with several. CPU reads run below 0.1 GB/s. On the `blockfill` grid it beat every copy path in 30 of 36 cases. Only Vulkan and D3D12 (through NVIDIA's NVAPI) reach that memory on Windows 10; CUDA does not. Driver 610.88 did not export it, and driver 621.47 exports it but places it in system RAM. [Summary](docs/summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram), [driver 621.47](docs/work/findings_0412_1600.md)
+- **Sharing CPU-visible VRAM from D3D12 into CUDA** (NVAPI heaps, or GPU upload heaps on Windows 11). D3D12 does not share CPU-accessible heaps at all, so there is no route. [Details](docs/work/findings_0412_1335.md)
 
-[Copy costs and ReBAR in plain words](docs/summary.md#4-copy-coarsely) - [Vulkan diagnostic](docs/work/findings_0412_1100.md) - why CUDA cannot reach CPU-visible VRAM: [D3D12](docs/work/findings_0412_1335.md), [driver 621.47](docs/work/findings_0412_1600.md)
+## Still open
 
-**More:** [results in plain words](docs/summary.md) - the numbers behind every chart ([figures/data.md](docs/figures/data.md)) - the benchmark contract ([hmab-protocol.md](docs/hmab-protocol.md)) - predictions made before the PC was measured ([findings.md](docs/findings.md)) - the run-by-run reports ([docs/work/](docs/work/)).
+- The cost of one D3D12 `CopyBufferRegion`. It decides whether the copy-granularity answer holds for a D3D12 emulator: a Vulkan copy range costs ~0.06 us, a CUDA copy call ~2 us.
+- Rounds in flight where the M1 led: near-full touch, and writes that have to be tracked rather than known.
+- A preset modelled on the emulator's own numbers: 64 KiB blocks with 4 KiB sub-bits, ~6,000 checks and ~400 copies per frame, blocks coming back only when the CPU touches them.
 
-## 5. What if the CPU does not wait for every exchange?
-
-With several rounds in flight, as in DirectDough's emulator, the M1's fixed cost per exchange mostly disappears. With 1 MB exchanged 32 times per frame, the gap to the PC shrinks from 6.5x to 1.7x. With a large state both machines stop at their GPU or CPU time.
-
-Overlapping rounds also take away unified memory's "no copy": the CPU cannot write state the GPU is still working on, so the M1 stages its writes as well. This test covers small writes the CPU knows about, where the PC copying exact ranges leads 1.9-4.3x. Near-full touch and tracked writes are not measured in this mode. [Details](docs/summary.md#rounds-in-flight-the-cpu-stops-waiting-for-every-exchange)
+**More:**
+- [results in plain words](docs/summary.md);
+- the numbers behind every chart ([figures/data.md](docs/figures/data.md));
+- the benchmark contract ([hmab-protocol.md](docs/hmab-protocol.md));
+- predictions made before the PC was measured ([findings.md](docs/findings.md));
+- the run-by-run reports ([docs/work/](docs/work/));
+- side notes: [DOD_IDEA.md](docs/DOD_IDEA.md), [TWEAK_REFERENCE.md](docs/TWEAK_REFERENCE.md).
 
 ## Where this comes from
 
@@ -63,6 +88,7 @@ make check                            # every variant ends in the same state
 make sweep PRESET=crossover           # one measurement grid -> <lab>/results/*.csv + .json
 make sweep PRESET=crossover WAIT=spin # the same with a spinning CPU wait
 make figures                          # redraw docs/figures from the newest results
+make profile ARGS="..."               # one run under Instruments / Nsight -> <lab>/profiles/ (git-ignored)
 make help                             # all program flags
 ```
 
