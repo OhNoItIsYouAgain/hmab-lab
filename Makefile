@@ -16,7 +16,7 @@ else
 PY ?= python3
 endif
 
-.PHONY: all build run check sweep sweep-all diag profile help clean secrets secrets-all figures tally
+.PHONY: all build run check sweep sweep-all diag profile help clean secrets secrets-all figures tally decide
 
 all: build
 
@@ -46,3 +46,7 @@ figures:
 # Count the M1-against-PC comparisons behind the README headline, from the same files as figures.
 tally:
 	$(PY) tools/tally.py
+
+# Check the PC decision rule of docs/decision-map.md against every PC result, joined across presets.
+decide:
+	$(PY) tools/decide.py
