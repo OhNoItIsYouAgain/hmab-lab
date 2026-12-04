@@ -333,29 +333,74 @@ static void page_runs(const std::vector<uint8_t>& bits, size_t page, size_t limi
     }
 }
 
-// The same integration kernel is used for every variant. A CPU decision is a
+// One integration step, the same arithmetic for every variant. A CPU decision is a
 // launch argument; the GPU-only decision is read from its preceding reduction.
-__global__ void integrate(Particle* state, HmabIntegrateParams prm, uint32_t cpu_decision,
-                          const uint32_t* gpu_decision) {
-    uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid >= prm.count) return;
-    uint32_t count = gpu_decision ? *gpu_decision : cpu_decision;
-    // Load/store float4 vectors explicitly. Scalar AoS field loads would fetch
-    // strided PCIe sectors repeatedly in the mapped-host-memory variant.
-    uint32_t index = prm.offset + tid;
-    float4 p4 = __ldg(reinterpret_cast<const float4*>(state[index].pos));
-    float4 v4 = __ldg(reinterpret_cast<const float4*>(state[index].vel));
+__device__ __forceinline__ void hmab_step(float4& p4, float4& v4, uint32_t count, uint32_t work) {
     Particle q{{p4.x, p4.y, p4.z, p4.w}, {v4.x, v4.y, v4.z, v4.w}};
     float cen[3] = {hmab_center(count, 0), hmab_center(count, 1), hmab_center(count, 2)};
-    for (uint32_t k = 0; k < prm.work; ++k) {
+    for (uint32_t k = 0; k < work; ++k) {
         #pragma unroll
         for (int c = 0; c < 3; ++c) {
             q.vel[c] = fmaf(cen[c] - q.pos[c], HMAB_DT, q.vel[c]) * HMAB_DAMP;
             q.pos[c] = fmaf(q.vel[c], HMAB_DT, q.pos[c]);
         }
     }
-    *reinterpret_cast<float4*>(state[index].pos) = make_float4(q.pos[0], q.pos[1], q.pos[2], p4.w);
-    *reinterpret_cast<float4*>(state[index].vel) = make_float4(q.vel[0], q.vel[1], q.vel[2], v4.w);
+    p4 = make_float4(q.pos[0], q.pos[1], q.pos[2], p4.w);
+    v4 = make_float4(q.vel[0], q.vel[1], q.vel[2], v4.w);
+}
+
+// VRAM (variants C, E): every thread loads and stores its own particle as two float4.
+constexpr uint32_t kIntegrateBlock = 256;
+__global__ void __launch_bounds__(kIntegrateBlock)
+integrate(Particle* state, HmabIntegrateParams prm, uint32_t cpu_decision, const uint32_t* gpu_decision) {
+    uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid >= prm.count) return;
+    uint32_t index = prm.offset + tid;
+    float4 p4 = __ldg(reinterpret_cast<const float4*>(state[index].pos));
+    float4 v4 = __ldg(reinterpret_cast<const float4*>(state[index].vel));
+    hmab_step(p4, v4, gpu_decision ? *gpu_decision : cpu_decision, prm.work);
+    *reinterpret_cast<float4*>(state[index].pos) = p4;
+    *reinterpret_cast<float4*>(state[index].vel) = v4;
+}
+
+// Mapped host memory (variant D), step 1b: the pattern above writes 16 bytes every
+// 32 per warp instruction, which runs at ~1 GB/s over PCIe; contiguous float4 runs
+// at ~35 GB/s (diag pattern, docs/work/findings_0312_2315.md). Here a warp loads and
+// stores its 32 particles as one contiguous 1 KiB run (lane l takes float4 l and
+// l + 32, every instruction covers 512 contiguous bytes) and exchanges the halves
+// with shuffles. Not used for VRAM: there the exchange only adds ~0.5 us per launch
+// (+10-15% at 16,000 dispatches). Shuffles rather than shared-memory staging, which
+// costs D more per launch at many dispatches. Same arithmetic, same checksums.
+__device__ __forceinline__ float4 shfl4(float4 v, uint32_t src) {
+    return make_float4(__shfl_sync(0xffffffffu, v.x, src), __shfl_sync(0xffffffffu, v.y, src),
+                       __shfl_sync(0xffffffffu, v.z, src), __shfl_sync(0xffffffffu, v.w, src));
+}
+// a or b by a lane mask (all ones = b), as bit operations: with `?:` nvcc emits two
+// predicated half-warp stores, i.e. the strided pattern this kernel avoids.
+__device__ __forceinline__ float4 blend4(float4 a, float4 b, uint32_t m) {
+    auto f = [m](float x, float y) { return __uint_as_float((__float_as_uint(x) & ~m) | (__float_as_uint(y) & m)); };
+    return make_float4(f(a.x, b.x), f(a.y, b.y), f(a.z, b.z), f(a.w, b.w));
+}
+__global__ void __launch_bounds__(kIntegrateBlock)
+integrate_mapped(Particle* state, HmabIntegrateParams prm, uint32_t cpu_decision, const uint32_t* gpu_decision) {
+    uint32_t tid = blockIdx.x * blockDim.x + threadIdx.x, lane = threadIdx.x & 31;
+    uint32_t first = tid - lane;  // first particle of this warp, relative to prm.offset
+    if (first >= prm.count) return;  // whole warp: the shuffles below need all 32 lanes
+    uint32_t n4 = 2 * min(32u, prm.count - first);  // float4 in this warp's run
+    float4* run = reinterpret_cast<float4*>(state + prm.offset + first);
+    float4 zero = make_float4(0.f, 0.f, 0.f, 0.f);
+    float4 a = lane < n4 ? run[lane] : zero, b = lane + 32 < n4 ? run[lane + 32] : zero;
+    // Particle `lane` is float4 2*lane (pos) and 2*lane+1 (vel): in a for lanes 0-15, in b above.
+    uint32_t upper = 0u - (uint32_t)(lane >= 16);
+    float4 p4 = blend4(shfl4(a, (2 * lane) & 31), shfl4(b, (2 * lane) & 31), upper);
+    float4 v4 = blend4(shfl4(a, (2 * lane + 1) & 31), shfl4(b, (2 * lane + 1) & 31), upper);
+    hmab_step(p4, v4, gpu_decision ? *gpu_decision : cpu_decision, prm.work);
+    // Back to run order: float4 l is half (l & 1) of particle l / 2, float4 l + 32 of particle 16 + l / 2.
+    uint32_t odd = 0u - (lane & 1);
+    float4 lo = blend4(shfl4(p4, lane >> 1), shfl4(v4, lane >> 1), odd);
+    float4 hi = blend4(shfl4(p4, 16 + (lane >> 1)), shfl4(v4, 16 + (lane >> 1)), odd);
+    if (lane < n4) run[lane] = lo;
+    if (lane + 32 < n4) run[lane + 32] = hi;
 }
 
 __global__ void spawn(Particle* state, HmabSpawnParams prm) {
@@ -481,7 +526,8 @@ struct Run {
             uint32_t lo = (uint32_t)((uint64_t)sh.particles * d / c.dispatches);
             uint32_t hi = (uint32_t)((uint64_t)sh.particles * (d + 1) / c.dispatches);
             HmabIntegrateParams prm{lo, hi - lo, (uint32_t)c.work, 0};
-            integrate<<<(prm.count + 255ull) / 256, 256, 0, g.stream>>>(device, prm, decision, gpu_count);
+            auto kernel = c.variant == Variant::ZeroCopy ? integrate_mapped : integrate;
+            kernel<<<(prm.count + kIntegrateBlock - 1ull) / kIntegrateBlock, kIntegrateBlock, 0, g.stream>>>(device, prm, decision, gpu_count);
             CUDA(cudaGetLastError());
         }
     }
