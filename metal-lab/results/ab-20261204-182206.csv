@@ -1,0 +1,7 @@
+label,chip,variant,upload,download,track,wait,threads,gpu_reads,inflight,state_mb,rounds,work,dirty,span,readback,page,dispatches,frames,frame_ms_med,frame_ms_p95,fps,cpu_ms,track_ms,encode_ms,wait_ms,gpu_ms,up_mb,down_mb,copy_cmds,faults,checksum
+A uma,Apple M1,uma,-,-,-,block,1,1,0,64.00,8,16,0.2000,256,1.0000,16384,1,60,62.9098,66.0976,15.90,39.2797,0.0000,0.1745,23.8635,19.8513,0.000,0.000,0,0,4c2b365f347ae101
+B dual full,Apple M1,dual,full,full,-,block,1,1,0,64.00,8,16,0.2000,256,1.0000,16384,1,60,106.0992,112.9347,9.43,43.2002,0.0019,0.4006,63.0496,58.5838,512.000,512.000,16,0,4c2b365f347ae101
+B dual spans,Apple M1,dual,spans,readback,-,block,1,1,0,64.00,8,16,0.2000,256,1.0000,16384,1,60,345.2821,350.5926,2.90,40.1489,2.0734,220.3789,82.7344,78.2841,92.814,512.000,311277,0,4c2b365f347ae101
+B dual pages,Apple M1,dual,pages,full,soft,block,1,1,0,64.00,8,16,0.2000,256,1.0000,16384,1,60,107.9780,114.1660,9.26,43.1966,1.0082,0.4118,63.4911,59.1897,511.999,512.000,16,0,4c2b365f347ae101
+B dual mprotect,Apple M1,dual,pages,full,mprotect,block,1,1,0,64.00,8,16,0.2000,256,1.0000,16384,1,60,263.3925,267.7914,3.80,197.2514,1.2490,0.3793,64.2456,60.0997,511.999,512.000,16,32768,4c2b365f347ae101
+E gpu,Apple M1,gpu,-,-,-,block,1,1,0,64.00,8,16,0.2000,256,1.0000,16384,1,60,31.0032,32.1069,32.25,0.0000,0.0000,0.1277,30.7443,30.3538,0.000,0.000,0,0,4c2b365f347ae101

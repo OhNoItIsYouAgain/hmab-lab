@@ -1,0 +1,30 @@
+{
+  "created_at": "2026-12-04T17:55:50+0100",
+  "preset": "crossover",
+  "frames": 60,
+  "warmup": 10,
+  "wait": "spin",
+  "power": {
+    "source": "AC Power",
+    "charge": "100%",
+    "lowpowermode": "0"
+  },
+  "platform": "macOS 26.7.3 (25G342)",
+  "chip": "Apple M1",
+  "cores": "4 performance + 4 efficiency",
+  "xcode": "Xcode 27.2 Build version 27B52",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+  "metal_compiler": "Apple metal version 32023.922 (metalfe-32023.922.4)",
+  "python": "3.15.0",
+  "binaries_sha256": {
+    "hmab": "b26067162ddbacac88d9d19a5871a1f68645a281ddc9e5c5f9e04e4ab64adf9b",
+    "hmab.metallib": "b7fdab3c9712f4ae74ed432642902c354050aa8be3a4f60cd1d49b2ae8201c1d"
+  },
+  "sources_sha256": {
+    "main.mm": "8f9d21388699a0cf5c2297d09f578adbed73664e78172359616169af0ea6b5e2",
+    "hmab.metal": "6f31a13b479538b39b34b31a3c66c64480cb3dc90829dec9dbd9819f74916fc1",
+    "hmab_spec.h": "38b5303422a7a7ad770af9e39378f9a7271fc946b29736aa8453a58b42cd2341",
+    "hmab_pool.h": "12056da6e18b0a28e859e62aa36711937ef202fd4d378df516bc9a0299779425",
+    "hmab_ranges.h": "120d8526d452904805fecc2f87ccf104f5057e0d52902b09854c1e3cdab6f99f"
+  }
+}
