@@ -16,7 +16,7 @@ Every dot is one workload: the CPU rewrites and reads back part of a shared 32 M
 
 <p align="center"><img src="docs/figures/gpureads.svg" width="900"></p>
 
-Data the CPU rewrites every frame should be copied to VRAM, not read across PCIe: reading in place costs a full bus pass per read and loses from the first read at 4 MB and up. Even on the M1's unified memory a private copy wins after 4-8 reads - unified memory removes the copy, not the cost of reading memory the CPU just wrote. And when only parts of a block changed, copying the whole 64 KiB block usually beats copying the exact ranges: copy commands cost far more than bytes ([details](docs/summary.md#4-copy-coarsely)).
+Data the CPU rewrites every frame should be copied to VRAM, not read across PCIe: reading in place costs a full bus pass per read and loses from the first read at 4 MB and up. Even on the M1's unified memory a private copy wins after 4-8 reads - unified memory removes the copy, not the cost of reading memory the CPU just wrote. Zero-copy pays only where the GPU passes over the data once and the CPU reads it all back: there it is level with the M1 - provided the GPU writes host memory in contiguous runs, which is easy to get wrong ([details](docs/summary.md#when-zero-copy-does-pay---and-how-easily-it-breaks)). And when only parts of a block changed, copying the whole 64 KiB block usually beats copying the exact ranges: copy commands cost far more than bytes ([details](docs/summary.md#4-copy-coarsely)).
 
 ## 3. Finding what changed is the expensive part
 

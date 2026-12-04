@@ -30,6 +30,11 @@ Data the CPU rewrites every frame, read by the GPU N times per frame:
 
 Details: [work/findings_0412_0845.md](work/findings_0412_0845.md) (M1), [work/findings_0412_0850.md](work/findings_0412_0850.md) (PC).
 
+### When zero-copy does pay - and how easily it breaks
+
+- **Where the GPU passes over the data once per exchange and the CPU writes scattered bytes and reads everything back, zero-copy is the PC's best path and as fast as unified memory.** In the `rounds` workload (32 MB, 256-byte writes, full readback, 1-32 exchanges per frame) the PC reading and writing host memory directly is within 3% of the M1 in all six cases when the CPU sleeps, within 6% when it spins, and 1.16-1.25x faster than the PC mirroring the state; with a 64 MB state it is level with the M1 too (67.5 vs 64.0 ms). In the crossover workload above it changes no verdict: each GPU pass costs it a fixed trip over PCIe (~2.3 ms at 32 MB), so copying only the changes stays ahead.
+- **The way the GPU writes host memory matters more than the bus.** Our first zero-copy kernel wrote each 32-byte particle as two 16-byte halves; over PCIe that ran at ~1 GB/s and made zero-copy look 10-20x worse than it is. Writing whole 512-byte runs per warp instruction brings it to ~28 GB/s, the bus rate. The compiler can bring the bad pattern back silently: a plain `a ? b : c` before the store became two half-warp stores, and only the machine code showed it. Details: [work/findings_0412_0810.md](work/findings_0412_0810.md).
+
 ## 4. Copy coarsely
 
 <p align="center"><img src="figures/blockfill.svg" width="760"></p>
