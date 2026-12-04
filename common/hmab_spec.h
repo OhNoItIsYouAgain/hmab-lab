@@ -1,10 +1,15 @@
 // HMAB workload contract shared by metal-lab (C++ host + Metal shaders) and
-// cuda-lab (C++ host + CUDA). Every value the CPU or GPU writes is derived
-// from integer hashes through exact float operations, so all variants of one
-// lab must end with a bit-identical state (the checksum invariant).
+// cuda-lab (C++ host + CUDA), and by vulkan-lab (C++ host + HLSL compiled to
+// SPIR-V). Every value the CPU or GPU writes is derived from integer hashes
+// through exact float operations, so all variants of one lab must end with a
+// bit-identical state (the checksum invariant).
 #pragma once
 
-#if defined(__METAL_VERSION__)
+#if defined(__HLSL_VERSION)
+// vulkan-lab shaders (dxc -spirv); HLSL has no standard headers.
+typedef uint hmab_u32;
+#define HMAB_FN static inline
+#elif defined(__METAL_VERSION__)
 #include <metal_stdlib>
 typedef uint hmab_u32;
 #define HMAB_FN static inline

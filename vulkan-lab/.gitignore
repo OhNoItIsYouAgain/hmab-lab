@@ -1,0 +1,9 @@
+# Out-of-source builds, generated files and CMake-managed dependencies.
+/build*/
+/cmake-build*/
+/_deps/
+/.vs/
+
+# Python bytecode/cache.
+__pycache__/
+*.py[cod]

@@ -15,17 +15,17 @@ Shared by every agent working in this repository (Codex reads this file; `CLAUDE
 
 - Building, running, testing and measuring are Makefile targets. Every lab exposes the same names: `all`, `run`, `check`, `sweep`, `sweep-all`, `help`, `clean`. The root `Makefile` forwards them to the lab chosen by `LAB` (default `metal-lab`), e.g. `make check LAB=cuda-lab`.
 - New automation starts as a Makefile target, not as a loose command in a README.
-- Where `make` is not available (plain Windows PowerShell), `cuda-lab/build.ps1 -Action <target>` mirrors the same target names. Keep the two in sync when adding or renaming a target.
+- Where `make` is not available (plain Windows PowerShell), `cuda-lab/build.ps1 -Action <target>` and `vulkan-lab/build.ps1 -Action <target>` mirror the same target names. Keep the two in sync when adding or renaming a target.
 - Lab-specific extras are allowed next to the common names: `diag` runs the diagnostic tools (cuda-lab: `STEP=build|cpu|mem|gpu|pattern|sched|all`, tools in `cuda-lab/diag/`; metal-lab: `STEP=cpu|phase|all`, builds `cuda-lab/diag/cpu_bench.cpp` with Apple clang and `metal-lab/diag/cpu_phase.mm`). `profile` records one run with the platform profiler (`ARGS="<flags>"`; metal-lab: Instruments, Metal System Trace; cuda-lab: `PROFILER=nsys|ncu`, `KERNEL=<name>`) into `<lab>/profiles/profile-<stamp>.*`, not `results/`. Every lab's `profiles/` is git-ignored and never committed: recordings contain device identifiers and paths. See `docs/TWEAK_REFERENCE.md`.
 - cuda-lab on Windows builds two binaries that differ only in the host compiler of the CPU phase: `hmab.exe` (clang-cl, main) and `hmab-msvc.exe` (MSVC, reference). `CPU_BUILD=clang|msvc` (`build.ps1 -CpuBuild`) selects the one that `run`, `check`, `sweep`, `sweep-all` and `help` use; sweeps of the reference build are written as `<preset>[-wait-spin]-cpu-msvc-<stamp>.csv`. The CPU-phase compiler flags live only in `cuda-lab/cpu-flags.txt`, read by both `CMakeLists.txt` and `make diag`; change them there, never in one of the two.
 
 ## 3. The project runs on macOS and Windows
 
-- `metal-lab` runs on macOS (Apple Silicon). `cuda-lab` runs on Windows (tested) and Linux (not run yet).
-- `common/` and `docs/hmab-protocol.md` are shared: code in `common/` must compile with clang (C++ and Metal) and with MSVC and nvcc. No POSIX-only or Windows-only API there; platform code stays in the labs.
+- `metal-lab` runs on macOS (Apple Silicon). `cuda-lab` runs on Windows (tested) and Linux (not run yet). `vulkan-lab` runs on Windows (tested), Linux and macOS through MoltenVK (not run yet); it shares cuda-lab's CPU phase (`cuda-lab/src/cpu_phase.cpp`, built with the flags of `cuda-lab/cpu-flags.txt`), has variant F `rebar`, and has no rounds in flight yet (`docs/work/PLAN_vulkan.md`).
+- `common/` and `docs/hmab-protocol.md` are shared: code in `common/` must compile with clang (C++ and Metal), with MSVC and nvcc, and as HLSL with `dxc` (vulkan-lab). No POSIX-only or Windows-only API there; platform code stays in the labs.
 - Python scripts use the standard library only and `pathlib` for paths; they run with any Python 3.9+ on both systems.
 - Line endings are LF everywhere (repository and working trees), enforced by [.gitattributes](.gitattributes) regardless of `core.autocrlf`. Scripts that write files write LF themselves: `csv` writers get `lineterminator="\n"` (the default is CRLF on every OS) and text files are opened with `newline="\n"`. Never commit a whole-file line-ending rewrite together with a content change.
-- Both labs keep the same CLI flags, CSV columns and preset grids, so results can be joined row by row. A change to one is a protocol change and lands in both labs and in `docs/hmab-protocol.md` together.
+- All labs keep the same CLI flags, CSV columns and preset grids, so results can be joined row by row. A change to one is a protocol change and lands in every lab and in `docs/hmab-protocol.md` together. Lab-only variants and presets (cuda-lab `writewatch`, vulkan-lab `rebar`) are marked in the protocol.
 
 ## 4. Reference environments
 
@@ -50,6 +50,8 @@ Measure on AC power with Low Power Mode off, and record the power source with ev
 
 ### Windows - cuda-lab
 
+vulkan-lab runs on the same machine and toolchain, plus the Vulkan SDK row below.
+
 | Component | Version |
 |---|---|
 | Windows | 10 Pro 22H2 (build 19045.6466), WDDM |
@@ -65,7 +67,7 @@ Measure on AC power with Low Power Mode off, and record the power source with ev
 | GPU | NVIDIA GeForce RTX 3090, 24 GB, PCIe 4.0 x16 (observed under load) |
 | Resizable BAR | on: BAR1 32768 MiB; Vulkan CPU-visible VRAM heap 24322 MiB (memory type 5). Checked 2026-12-04, step 3d |
 | Vulkan | loader 1.4.363.1 (replaced by the LunarG Vulkan SDK 1.4.363.1, installed 2026-12-04 20:45; before that 1.4.357 with driver 621.47 and 1.4.341 with 610.88); headers v1.4.341 vendored in `third_party/vulkan-headers` for `make diag STEP=rebar` |
-| Vulkan SDK | LunarG 1.4.363.1 in `C:\VulkanSDK.4.363.1` (`VULKAN_SDK`), for the Vulkan lab: `dxc` 1.9.0.5512 with SPIR-V code generation (the Windows SDK `dxc` has none), `glslc` (shaderc v2026.4), `spirv-val`, and the validation layer (`HMAB_VK_VALIDATION=1`) |
+| Vulkan SDK | LunarG 1.4.363.1 in `C:\VulkanSDK\1.4.363.1` (`VULKAN_SDK`), for the Vulkan lab: `dxc` 1.9.0.5512 with SPIR-V code generation (the Windows SDK `dxc` has none), `glslc` (shaderc v2026.4), `spirv-val`, and the validation layer (`HMAB_VK_VALIDATION=1`) |
 | NVAPI | SDK commit `51e5aae` (R620-Developer SDK, MIT) vendored in `third_party/nvapi` (headers + `amd64/nvapi64.lib`) for `make diag STEP=nvapi`; runtime `nvapi64.dll` from the driver |
 
 Windows 10 has no hybrid-aware scheduling (Thread Director support arrived in Windows 11); an E-core runs the HMAB CPU phase about 1.85x slower than a P-core (`cuda-lab/results/diag-cpu-*.csv`). The CPU phase of `hmab.exe` (`cuda-lab/src/cpu_phase.cpp`) is compiled by clang-cl `-msse4.2`, the rest by nvcc with MSVC as host compiler; `hmab-msvc.exe` is the reference build with the CPU phase compiled by MSVC. Reason: on the CPU phase MSVC neither hoists the loop-invariant spawn hash nor vectorizes the loop, and clang-cl on the same source and core is 4.3x faster (`docs/work/findings_0312_2350.md`). PC sweep results whose JSON has no `cpu_phase_build` (all before 2026-12-04) used the MSVC CPU phase. Check with `winver`, `nvidia-smi`, `nvcc --version`, `cl`, `clang-cl --version`, `powercfg /getactivescheme`, and `WindowsSDKVersion` inside the vcvars environment.

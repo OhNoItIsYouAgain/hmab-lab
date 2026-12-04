@@ -83,6 +83,7 @@ Two labs implement one workload contract ([common/hmab_spec.h](common/hmab_spec.
 |---|---|---|
 | [metal-lab/](metal-lab/) | Apple Silicon, Metal | macOS, Xcode with the Metal toolchain, Python 3 |
 | [cuda-lab/](cuda-lab/) | NVIDIA GPU, CUDA | Windows (CUDA, Visual Studio Build Tools, CMake, clang-cl) or Linux, Python 3 |
+| [vulkan-lab/](vulkan-lab/) | any Vulkan 1.1 GPU, Vulkan compute | Windows (LunarG Vulkan SDK, Visual Studio Build Tools, CMake, clang-cl), Linux or macOS (MoltenVK, not run yet), Python 3 |
 
 ```sh
 make check                            # every variant ends in the same state
@@ -93,10 +94,10 @@ make profile ARGS="..."               # one run under Instruments / Nsight -> <l
 make help                             # all program flags
 ```
 
-Targets go to `metal-lab` by default; `LAB=cuda-lab` selects the other lab (on Windows also `cuda-lab/build.ps1 -Action <target>`). Presets and flags: [docs/hmab-protocol.md](docs/hmab-protocol.md).
+Targets go to `metal-lab` by default; `LAB=cuda-lab` or `LAB=vulkan-lab` selects another lab (on Windows also `<lab>/build.ps1 -Action <target>`). Presets and flags: [docs/hmab-protocol.md](docs/hmab-protocol.md).
 
 ## License
 
-- Code (`common/`, `metal-lab/`, `cuda-lab/`, `tools/`, scripts and Makefiles): [MIT](LICENSE).
+- Code (`common/`, `metal-lab/`, `cuda-lab/`, `vulkan-lab/`, `tools/`, scripts and Makefiles): [MIT](LICENSE).
 - Documentation and measurement data (`docs/`, `*/results/`, the README files): [CC BY 4.0](LICENSE-CC-BY-4.0). Reuse with attribution, e.g. "data from hmab-lab (link), CC BY 4.0".
 - Quoted third-party text stays with its authors and is not covered by either license: DirectDough's posts in `docs/` and the exported ChatGPT conversation in `docs/wydajnosc-rekompilacji-gier.md`.
