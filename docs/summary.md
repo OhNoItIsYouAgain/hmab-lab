@@ -57,7 +57,11 @@ Details: [work/findings_0412_0845.md](work/findings_0412_0845.md) (M1), [work/fi
 
 <p align="center"><img src="figures/blockfill.svg" width="760"></p>
 
-When only parts of a 64 KiB block changed, copying exactly the changed bytes means one copy command per range, and commands cost far more than bytes (about 1.3 us per range on the M1, 2.4 us on the PC). With writes of a few hundred bytes, copying the whole block wins at any fill - up to 4x on the M1 and 12x on the PC. With 4 KiB writes the break-even is at 5-10% of the block. Copying everything in one command is often faster than copying 5x fewer bytes in thousands of commands. Details: [work/findings_0412_0005.md](work/findings_0412_0005.md), [work/findings_0412_0130.md](work/findings_0412_0130.md).
+When only parts of a 64 KiB block changed, copying exactly the changed bytes means one copy command per range, and commands cost far more than bytes (about 1.3 us per range on the M1, 2.4 us on the PC). With writes of a few hundred bytes, copying the whole block wins at any fill - up to 4x on the M1 and 12x on the PC. With 4 KiB writes the break-even is at 5-10% of the block. Copying everything in one command is often faster than copying 5x fewer bytes in thousands of commands.
+
+This holds for one `cudaMemcpyAsync` call (PC) or one blit (M1) per range. In Vulkan on the same PC a copy range costs ~0.06 us, about 30x less, and copying exactly the changed ranges was the fastest copy path in 25 of 36 `blockfill` rows; whole blocks stayed ahead only for very scattered 256-byte writes over a fifth of the state or more, where building the range list costs more than the copies. Whether D3D12 copies cost like Vulkan's is not measured. [Vulkan copy costs](work/findings_0412_1100.md#q3-cost-per-copy-range-plan-path-d), [review](work/findings_0412_1105.md)
+
+Details: [work/findings_0412_0005.md](work/findings_0412_0005.md), [work/findings_0412_0130.md](work/findings_0412_0130.md).
 
 ## 5. Finding what changed is the expensive part
 

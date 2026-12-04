@@ -18,7 +18,7 @@ Each panel shows the same 12 combinations of CPU writes and readback, with eight
 
 <p align="center"><img src="docs/figures/gpureads.svg" width="900"></p>
 
-In `gpureads` the CPU writes once per frame with no readback. At 4 MB and above, copying changes to VRAM already beats PC zero-copy at one GPU read. More reads reuse that copy. On the M1 a private copy starts paying off at roughly 4-8 reads. Transfer size matters too: in `blockfill`, a single copy of a 64 KiB block can beat thousands of bytes spread across many small copy commands. [GPU reads and copy granularity](docs/summary.md#3-read-data-in-place-or-copy-it-first)
+In `gpureads` the CPU writes once per frame with no readback. At 4 MB and above, copying changes to VRAM already beats PC zero-copy at one GPU read. More reads reuse that copy. On the M1 a private copy starts paying off at roughly 4-8 reads. Transfer size matters too: in `blockfill`, a single copy of a 64 KiB block can beat thousands of bytes spread across many small CUDA or Metal copy calls. In Vulkan a copy range costs about 30x less, and exact ranges usually win. [GPU reads and copy granularity](docs/summary.md#3-read-data-in-place-or-copy-it-first)
 
 ## 3. How much does write tracking cost?
 
