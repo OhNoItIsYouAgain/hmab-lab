@@ -61,7 +61,8 @@ def run(args):
         sys.exit(f"hmab {' '.join(args)} failed:\n{out.stderr}")
     rows = list(csv.DictReader(io.StringIO(out.stdout)))
     if len(rows) != 1 or len(rows[0]) != 31 or None in rows[0] or None in rows[0].values():
-        sys.exit(f"invalid CSV from hmab: {out.stdout!r}")
+        sys.exit(f"invalid CSV from hmab {' '.join(args)} (exit {out.returncode}): "
+                 f"stdout {out.stdout!r}, stderr {out.stderr!r}")
     row = rows[0]
     for column in COLUMNS:
         if not math.isfinite(float(row[column])) or float(row[column]) < 0:

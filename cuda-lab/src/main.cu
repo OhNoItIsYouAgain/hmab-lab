@@ -971,5 +971,9 @@ int main(int argc, char** argv) {
                m.up_bytes / n / kMB, m.down_bytes / n / kMB, m.copy_cmds / n, m.faults / n);
         printf("checksum %016llx\n", (unsigned long long)sum);
     }
+    // Push the result out before the CUDA teardown in the destructors. With stdout on a pipe it
+    // would otherwise sit in the CRT buffer until process exit, and a process ended during
+    // teardown would report nothing.
+    fflush(stdout);
     return 0;
 }
