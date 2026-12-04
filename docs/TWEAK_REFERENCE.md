@@ -69,19 +69,27 @@ What they would likely have caught here, and what they would not:
 
 Practical notes: all of these are free, official tools. Nsight Compute on Windows needs access to the GPU performance counters: either a setting in the NVIDIA Control Panel (developer settings, allow access to GPU performance counters for all users) or running it as administrator.
 
-### Proposed target: `make profile` (not implemented)
+### `make profile`
 
-One configuration recorded to a file that can be opened in the tool's GUI. The profile sits next to the CSV numbers in a report as a picture of the timeline; it is not a measurement and does not replace them (profilers add overhead).
+One configuration recorded to a file that opens in the tool's GUI. The recording goes into a report next to the CSV numbers, as a picture of the timeline. It is not a measurement and does not replace them: profilers add overhead.
 
-- Interface, the same in both labs: `make profile ARGS="..."` runs the lab's binary once with the given flags and writes `results/profile-<stamp>.<ext>`. A JSON next to it records the flags and the environment, as for sweeps. `build.ps1 -Action profile` mirrors it on Windows.
-- metal-lab (checked: the template exists in Xcode 27.2):
-  `xcrun xctrace record --template 'Metal System Trace' --output results/profile-<stamp>.trace --launch -- build/hmab <ARGS>`
-- cuda-lab, timeline:
-  `nsys profile --trace=cuda,osrt --output results/profile-<stamp> build/hmab.exe <ARGS>`
-  Optionally `nsys analyze` on the result for the rule-based findings. Exact rule names to be taken from `nsys analyze --help` on the PC.
-- cuda-lab, one kernel (optional `STEP=kernel`):
-  `ncu --set full --kernel-name <name> --launch-count 1 --export results/profile-<stamp> build/hmab.exe <ARGS>`
-- Profile files can be large. They go to `results/` but are committed only when a report uses one; otherwise they are listed in `.gitignore`. Before committing one, check it for user names and paths: trace files can contain the executable's full path, the host name and environment variables (AGENTS.md section 1).
+```
+make profile ARGS="--variant dual --upload gather --download readback --state-mb 32 --frames 20"
+make profile LAB=cuda-lab ARGS="..." [PROFILER=nsys|ncu] [KERNEL=integrate]
+```
+
+- Output: `<lab>/results/profile-<stamp>.<ext>` plus a JSON with the flags, the profiler and the environment, as for sweeps. On Windows, `build.ps1 -Action profile -Profiler nsys|ncu -Kernel <name> -ProfileArgs "<flags>"` does the same.
+- **metal-lab** (tested on the M1, 2026-12-04): `xcrun xctrace record --template 'Metal System Trace' --output results/profile-<stamp>.trace --launch -- build/hmab <flags>`. A 20-frame run of 32 MB gives a 25 MB `.trace`. It holds command buffer submissions, encoders, GPU intervals, GPU counters and shader samples. Open it with `open results/profile-<stamp>.trace`.
+- **cuda-lab** (written on the M1, not run yet):
+  - `PROFILER=nsys` (default) runs `nsys profile --trace=cuda,osrt --output results/profile-<stamp> <binary> <flags>` and writes a `.nsys-rep`. `nsys analyze` on that file gives the rule-based findings; take the exact rule names from `nsys analyze --help` on the PC.
+  - `PROFILER=ncu` runs `ncu --set full --launch-count 1 [--kernel-name <KERNEL>] --export results/profile-<stamp> <binary> <flags>` and writes a `.ncu-rep`. Useful kernel names: `integrate`, `integrate_mapped`, `gather_upload`, `read_pass`.
+  - `CPU_BUILD=msvc` profiles `hmab-msvc.exe`.
+- **Personal data:** recordings are git-ignored (`*/results/profile-*`). The M1's `.trace` contains:
+  - the computer's name;
+  - the device UUID;
+  - the full paths of the processes running at the time, including the home directory.
+
+  Commit a recording only when a report needs it: with `git add -f`, after removing or checking those fields (AGENTS.md sections 1 and 4). A screenshot of the timeline is usually enough.
 
 ## Sources
 

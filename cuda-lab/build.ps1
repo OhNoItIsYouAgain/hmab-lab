@@ -1,6 +1,6 @@
 param(
     # Mirrors the Makefile targets; 'build' is kept as an alias of 'all'.
-    [ValidateSet('all','build','check','sweep','sweep-all','run','help','diag','clean')]
+    [ValidateSet('all','build','check','sweep','sweep-all','run','help','diag','profile','clean')]
     [string]$Action = 'all',
     [ValidateSet('ab','rounds','state','recomp','dispatches','crossover','latency','blockfill','tracking','gpureads','gather')]
     [string]$Preset = 'ab',
@@ -14,7 +14,12 @@ param(
     # Host compiler of the CPU phase in the binary that run/check/sweep/help use:
     # clang = build\hmab.exe (main), msvc = build\hmab-msvc.exe (reference). Both are always built.
     [ValidateSet('clang','msvc')]
-    [string]$CpuBuild = 'clang'
+    [string]$CpuBuild = 'clang',
+    # profile: Nsight Systems (nsys) or Nsight Compute (ncu); hmab flags as one string
+    [ValidateSet('nsys','ncu')]
+    [string]$Profiler = 'nsys',
+    [string]$Kernel = '',
+    [string]$ProfileArgs = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -64,5 +69,10 @@ switch ($Action) {
     'run' { & $binary @RunArgs }
     'help' { & $binary --help }
     'diag' { & python (Join-Path $PSScriptRoot 'scripts\diag.py') $Step }
+    'profile' {
+        $extra = @('--profiler', $Profiler, "--args=$ProfileArgs")
+        if ($Kernel) { $extra += @('--kernel', $Kernel) }
+        & python $driver profile @extra
+    }
 }
 if ($LASTEXITCODE -ne 0) { throw "HMAB action failed: $Action (exit $LASTEXITCODE)" }

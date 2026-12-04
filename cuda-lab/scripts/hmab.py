@@ -334,6 +334,35 @@ def metadata(path, preset, frames, warmup, wait='block'):
         f.write(json.dumps(data, indent=2) + '\n')
 
 
+def profile(flags, profiler='nsys', kernel=None):
+    """One run of the binary recorded by Nsight Systems (timeline: CPU threads, CUDA calls, copies,
+    kernels) or Nsight Compute (one kernel in depth), for a report next to the CSV numbers.
+    Profiling adds overhead, so the run's own timings are not results."""
+    tool = shutil.which(profiler)
+    if not tool:
+        sys.exit(f'{profiler} not found on PATH (Nsight Systems: nsys, Nsight Compute: ncu)')
+    RESULTS.mkdir(exist_ok=True)
+    base = RESULTS / f"profile-{time.strftime('%Y%m%d-%H%M%S')}"
+    if profiler == 'nsys':
+        cmd = [tool, 'profile', '--trace=cuda,osrt', '--output', str(base), str(BIN), *flags]
+        out = base.with_name(base.name + '.nsys-rep')
+    else:
+        cmd = [tool, '--set', 'full', '--launch-count', '1', '--export', str(base)]
+        cmd += ['--kernel-name', kernel] if kernel else []
+        cmd += [str(BIN), *flags]
+        out = base.with_name(base.name + '.ncu-rep')
+    if subprocess.run(cmd).returncode != 0 or not out.exists():
+        sys.exit(f"{profiler} failed: {' '.join(cmd)}")
+    meta_path = base.with_name(base.name + '.csv')  # metadata() writes <name>.json next to it
+    metadata(meta_path, 'profile', None, None)
+    info = json.loads(meta_path.with_suffix('.json').read_text())
+    info.update({'args': ' '.join(flags), 'profiler': profiler, 'kernel': kernel,
+                 'profiler_version': subprocess.run([tool, '--version'], capture_output=True, text=True).stdout.strip()})
+    with meta_path.with_suffix('.json').open('w', newline='\n') as f:
+        f.write(json.dumps(info, indent=2) + '\n')
+    print(f'written {out.relative_to(ROOT)}')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -343,11 +372,17 @@ if __name__ == '__main__':
     sweep_parser.add_argument('--frames', type=int, default=60)
     sweep_parser.add_argument('--warmup', type=int, default=10)
     sweep_parser.add_argument('--wait', choices=['block', 'spin'], default='block')
+    profile_parser = commands.add_parser('profile')
+    profile_parser.add_argument('--args', default='', help='hmab flags, one string')
+    profile_parser.add_argument('--profiler', choices=['nsys', 'ncu'], default='nsys')
+    profile_parser.add_argument('--kernel', default=None, help='ncu only: kernel name, e.g. integrate, gather_upload')
     args = parser.parse_args()
     if not BIN.is_file():
         sys.exit(f'build the CUDA binary first: {BIN}')
     if args.command == 'check':
         check()
+    elif args.command == 'profile':
+        profile(args.args.split(), args.profiler, args.kernel)
     else:
         if args.frames < 1 or args.warmup < 0:
             parser.error('frames >= 1 and warmup >= 0 required')

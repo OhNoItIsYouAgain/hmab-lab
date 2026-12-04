@@ -16,12 +16,12 @@ else
 PY ?= python3
 endif
 
-.PHONY: all build run check sweep sweep-all diag help clean secrets secrets-all figures
+.PHONY: all build run check sweep sweep-all diag profile help clean secrets secrets-all figures
 
 all: build
 
-build run check sweep sweep-all diag help clean:
-	$(MAKE) -C $(LAB) $(subst build,all,$@) ARGS='$(ARGS)' PRESET=$(PRESET) STEP=$(STEP) WAIT=$(WAIT) FRAMES=$(FRAMES) WARMUP=$(WARMUP) CPU_BUILD=$(CPU_BUILD)
+build run check sweep sweep-all diag profile help clean:
+	$(MAKE) -C $(LAB) $(subst build,all,$@) ARGS='$(ARGS)' PRESET=$(PRESET) STEP=$(STEP) WAIT=$(WAIT) FRAMES=$(FRAMES) WARMUP=$(WARMUP) CPU_BUILD=$(CPU_BUILD) $(if $(PROFILER),PROFILER=$(PROFILER)) $(if $(KERNEL),KERNEL=$(KERNEL))
 
 # Run before every commit: lines added in staged changes must not match a secret pattern.
 # Git is called on its own first: if it fails (not a repository, or Windows "dubious

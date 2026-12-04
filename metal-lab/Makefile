@@ -21,7 +21,7 @@ CPU_BENCH := $(BUILD)/diag/cpu_bench
 CPU_BENCH_SRC := ../cuda-lab/diag/cpu_bench.cpp
 CPU_PHASE := $(BUILD)/diag/cpu_phase
 
-.PHONY: all run check sweep sweep-all diag help clean
+.PHONY: all run check sweep sweep-all diag profile help clean
 
 all: $(BIN) $(METALLIB)
 
@@ -60,6 +60,10 @@ $(CPU_BENCH): $(CPU_BENCH_SRC) $(COMMON)/hmab_spec.h
 $(CPU_PHASE): diag/cpu_phase.mm $(COMMON)/hmab_spec.h
 	mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) diag/cpu_phase.mm -o $@ $(LDFLAGS)
+
+# One run recorded by Instruments (Metal System Trace): make profile ARGS="--variant dual --upload gather --download readback"
+profile: all
+	$(PY) scripts/hmab.py profile --args="$(ARGS)"
 
 help: all
 	$(BIN) --help

@@ -5,6 +5,9 @@
   hmab.py sweep PRESET [--frames N] [--warmup N] [--wait block|spin]
                            run a preset grid, write results/<preset>[-wait-spin]-<stamp>.csv
                            with its .json metadata, print a table
+  hmab.py profile --args "FLAGS"
+                           record one run under Instruments (Metal System Trace) to
+                           results/profile-<stamp>.trace with its .json metadata
 """
 import argparse
 import csv
@@ -192,6 +195,25 @@ def sweep(preset, frames=60, warmup=10, wait="block"):
     print(f"\nwritten {path.relative_to(ROOT)}")
 
 
+PROFILE_TEMPLATE = "Metal System Trace"
+
+
+def profile(flags):
+    """One run of the binary recorded by Instruments: a timeline of CPU threads, command buffers
+    and GPU work for a report, next to the CSV numbers. Profiling adds overhead, so the run's
+    own timings are not results."""
+    pw = meta.power()
+    print(f"  power: {pw}", flush=True)
+    RESULTS.mkdir(exist_ok=True)
+    out = RESULTS / f"profile-{time.strftime('%Y%m%d-%H%M%S')}.trace"
+    cmd = ["xcrun", "xctrace", "record", "--template", PROFILE_TEMPLATE, "--output", str(out), "--launch", "--", str(BIN), *flags]
+    if subprocess.run(cmd).returncode != 0 or not out.exists():
+        sys.exit(f"xctrace failed: {' '.join(cmd)}")
+    meta.write(out, "profile", pw, [BIN, METALLIB], SOURCES, args=" ".join(flags),
+               profiler=f"xctrace, template {PROFILE_TEMPLATE}", xctrace=meta.tool(["xcrun", "xctrace", "version"]))
+    print(f"written {out.relative_to(ROOT)} (open with: open {out.relative_to(ROOT)})")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -201,11 +223,15 @@ if __name__ == "__main__":
     sweep_parser.add_argument("--frames", type=int, default=60)
     sweep_parser.add_argument("--warmup", type=int, default=10)
     sweep_parser.add_argument("--wait", choices=["block", "spin"], default="block")
+    profile_parser = commands.add_parser("profile")
+    profile_parser.add_argument("--args", default="", help="hmab flags, one string")
     args = parser.parse_args()
     if not BIN.is_file():
         sys.exit(f"build the binary first: {BIN}")
     if args.command == "check":
         check()
+    elif args.command == "profile":
+        profile(args.args.split())
     else:
         if args.frames < 1 or args.warmup < 0:
             parser.error("frames >= 1 and warmup >= 0 required")

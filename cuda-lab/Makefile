@@ -6,12 +6,15 @@ WARMUP ?= 10
 # CPU wait for the GPU in sweeps: block | spin
 WAIT ?= block
 # diag step: all | build | cpu | mem | gpu | pattern | sched | rebar | nvapi
+# profile: nsys (timeline) | ncu (one kernel, KERNEL=name)
+PROFILER ?= nsys
+KERNEL ?=
 STEP ?= all
 # Host compiler of the CPU phase (Windows): clang = hmab.exe (main), msvc = hmab-msvc.exe (reference)
 CPU_BUILD ?= clang
 PRESETS := ab rounds state recomp dispatches crossover latency blockfill tracking gpureads gather
 
-.PHONY: all run check sweep sweep-all diag help clean
+.PHONY: all run check sweep sweep-all diag profile help clean
 
 ifeq ($(OS),Windows_NT)
 # Windows: build.ps1 loads the MSVC x64 environment (vcvars) and drives CMake/NMake.
@@ -33,6 +36,10 @@ sweep-all:
 # Diagnosis (CPU phase, memory kinds, zero-copy bandwidth, CPU access to ReBAR VRAM): make diag [STEP=cpu]
 diag:
 	$(PS) -Action diag -Step $(STEP)
+# One run under Nsight: make profile ARGS="--variant dual --upload gather --download readback" [PROFILER=nsys|ncu] [KERNEL=integrate]
+# The leading space keeps PowerShell from reading "--variant ..." as a parameter name.
+profile:
+	$(PS) -Action profile -CpuBuild $(CPU_BUILD) -Profiler $(PROFILER) -Kernel "$(KERNEL)" -ProfileArgs " $(ARGS)"
 help:
 	$(PS) -Action help -CpuBuild $(CPU_BUILD)
 clean:
@@ -60,6 +67,8 @@ sweep-all: all
 	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT) || exit 1; done
 diag:
 	@echo "diag is Windows-only for now (MSVC/clang-cl builds, thread affinity)"; exit 1
+profile: all
+	$(PY) scripts/hmab.py profile --profiler $(PROFILER) $(if $(KERNEL),--kernel $(KERNEL)) --args="$(ARGS)"
 help: all
 	$(BIN) --help
 clean:
