@@ -127,6 +127,7 @@ Each of these was measured on both machines where it applies; the link has the n
   - blocks coming back only when the CPU touches them.
 - **The cost of one D3D12 `CopyBufferRegion`.** It decides whether the copy-granularity answer holds for a D3D12 emulator. A Vulkan copy region costs ~0.03-0.04 us in the frame; a CUDA copy call costs ~1.5-2.5 us.
 - **Gather on the workloads it was never run on**, mostly where zero-copy is the fastest measured strategy ([decision map, "How well the rule fits"](docs/decision-map.md#how-well-the-rule-fits)).
+- **Real workloads.** Every pattern here is synthetic. A plan to measure games and an emulator, and to replay what is measured as a trace, is in [PLAN_gamemetrics.md](docs/work/PLAN_gamemetrics.md).
 - **Two Vulkan details:**
   - why a tiny state (1 MB, 32 exchanges per frame) stops gaining at two rounds in flight;
   - why the CPU's writes for gather scale poorly with threads when rounds are in flight.
