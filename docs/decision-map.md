@@ -70,10 +70,10 @@ Answer the questions in order.
   - It was the fastest strategy in 26 of 26 workloads (`inflight` and `inflight-wide`, both wait modes, one writer thread), 1.06-1.23x faster than C gather in flight. That includes full readback with 20-50% of the state written.
   - The GPU's gather reads VRAM instead of PCIe (GPU time 1.15-2.75x lower). The CPU's writes into the BAR took a median 10% less time than writes into host memory.
 - **Several CPU writer threads** (preset `rebar-threads`, [findings_0412_2325](work/findings_0412_2325.md)): the BAR takes writes at ~10 GB/s however many threads write, while writes into RAM scale to ~40 GB/s on 8 threads.
-  - One thread: F won all 24 workloads without readback, by 1.25-1.63x.
-  - 256 B spans: F wins or ties up to 8 threads; gather's many small ranges keep the copy path slow. One loss in 48 rows: 90% written, 8 threads, spinning wait (0.87).
-  - 4 KiB spans with 2 or more threads: use C gather. F mostly ties at 2 threads (3 of 12 rows lose, 0.87-0.88), and loses at 4-8 threads from 35% of the state written, where gather is up to 1.7x faster.
-  - Synchronous with readback and 2 or more threads, F lost 22 of 24 rows. Part of that is vulkan-lab's implementation: F's second write of the prefix spans into the host copy runs on one thread (findings_0412_2335, finding 4).
+  - Without readback, the median of three runs ([findings_0512_0135](work/findings_0512_0135.md)). One thread: F won all 24 workloads, by 1.25-1.65x.
+  - 256 B spans: F wins or ties up to 8 threads; gather's many small ranges keep the copy path slow. One loss in 48 rows: 8 threads, spinning wait (0.89).
+  - 4 KiB spans with 2 or more threads: use C gather. At 2 threads F ties or loses (4 of 12 rows lose, down to 0.85). At 4-8 threads it loses 22 of 24 rows, where gather is up to 1.7x faster.
+  - Synchronous with readback and 2 or more threads, F lost 17 of 24 rows and tied 7 (0.73-0.94). That is with its second write of the prefix spans into the host copy on the same threads; C gather is up to 1.37x faster. The BAR's ~10 GB/s sets F's floor ([findings_0512_0135](work/findings_0512_0135.md)).
   - With rounds in flight several threads hurt F less: with 4 KiB spans and 2-8 threads F tied or won 18 of 24 rows (both wait modes). The 6 losses came at half the state written with a quarter read back (C gather 1.15-1.32x faster).
 - Limits:
   - CUDA cannot use this memory on Windows 10. D3D12's `GPU_UPLOAD` heaps are the D3D12 form; they are not measured.

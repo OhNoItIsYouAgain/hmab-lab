@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -294,20 +295,42 @@ static void cpu_mutate(Particle* st, const Shape& sh, uint32_t f, uint32_t r, st
 static uint32_t cpu_count(const Particle* st, uint32_t n) { return hmab_cpu_count(st, n); }
 
 // rebar: the spans of (f, r) that fall in the readback prefix, written into the host copy of
-// the prefix too (the same values as cpu_mutate writes into VRAM, hmab_spec.h).
-static void cpu_mutate_prefix(Particle* prefix, const Shape& sh, uint32_t f, uint32_t r, const std::vector<uint32_t>& slots) {
+// the prefix too (the same values as cpu_mutate writes into VRAM, hmab_spec.h). On --threads
+// threads, each writing its own particle range of the prefix (findings_0412_2335, finding 4:
+// on one thread this second write did not scale with --threads).
+static void cpu_mutate_prefix(Particle* prefix, const Shape& sh, uint32_t f, uint32_t r, const std::vector<uint32_t>& slots, int threads) {
+    static std::unique_ptr<HmabPool> pool;
+    if (!pool || pool->size() != (unsigned)threads) pool.reset(new HmabPool((unsigned)threads));
     uint32_t seed[8];
     for (uint32_t k = 0; k < 8; ++k) seed[k] = hmab_spawn_seed(f, r, k);
-    for (uint32_t slot : slots) {
-        uint32_t p0 = slot * sh.span_particles;
-        if (p0 >= sh.readback) continue;
-        uint32_t end = std::min(p0 + sh.span_particles, sh.readback);
-        for (uint32_t p = p0; p < end; ++p)
-            for (uint32_t k = 0; k < 4; ++k) {
-                prefix[p].pos[k] = hmab_spawn_from_seed(p, seed[k], k);
-                prefix[p].vel[k] = hmab_spawn_from_seed(p, seed[k + 4], k + 4);
+    // Shape in locals (clang-cl -fno-strict-aliasing, as in cpu_phase.cpp's mutate_range).
+    const uint32_t span_particles = sh.span_particles, readback = sh.readback;
+    const uint32_t* list = slots.data();
+    const size_t n = slots.size();
+    const unsigned parts = pool->size();
+    pool->run([&](unsigned t) {
+        // Seed and pointers copied into the thread's own locals: read through the lambda's
+        // references, every store to the prefix forced a reload (-fno-strict-aliasing) and
+        // one thread took ~1.5x the time of the loop before threading.
+        uint32_t sd[8];
+        for (uint32_t k = 0; k < 8; ++k) sd[k] = seed[k];
+        Particle* const out = prefix;
+        const uint32_t* const ids = list;
+        const size_t count = n;
+        const uint32_t spp = span_particles;
+        const uint32_t lo = (uint32_t)((uint64_t)readback * t / parts), hi = (uint32_t)((uint64_t)readback * (t + 1) / parts);
+        for (size_t i = 0; i < count; ++i) {
+            const uint32_t p0 = ids[i] * spp;
+            const uint32_t a = std::max(p0, lo), e = std::min(p0 + spp, hi);
+            for (uint32_t p = a; p < e; ++p) {
+                Particle& q = out[p];
+                for (uint32_t k = 0; k < 4; ++k) {
+                    q.pos[k] = hmab_spawn_from_seed(p, sd[k], k);
+                    q.vel[k] = hmab_spawn_from_seed(p, sd[k + 4], k + 4);
+                }
             }
-    }
+        }
+    });
 }
 
 static uint64_t fnv1a(const void* data, size_t len) {
@@ -1245,7 +1268,7 @@ struct Run {
             uint32_t count;
             if (rebar) {
                 // The CPU never reads its VRAM: its prefix spans go into the host copy too.
-                cpu_mutate_prefix((Particle*)host.map, sh, f, (uint32_t)r, slots);
+                cpu_mutate_prefix((Particle*)host.map, sh, f, (uint32_t)r, slots, c.threads);
                 count = cpu_count((const Particle*)host.map, sh.readback);
             } else {
                 count = cpu_count(cpu, sh.readback);

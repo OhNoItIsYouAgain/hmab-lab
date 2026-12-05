@@ -56,7 +56,7 @@ With Resizable BAR the PC's CPU can address all of the GPU's VRAM and skip the c
 - **Reach on Windows 10:** Vulkan, and D3D12 through NVIDIA's NVAPI (D3D12's own GPU upload heaps need Windows 11 and were not measured). Not CUDA (below).
 - **Measurement:** one machine, one driver (621.47), single runs per configuration.
 
-[Without rounds in flight](docs/work/findings_0412_2120.md), [in flight](docs/work/findings_0412_2310.md), [writer threads](docs/work/findings_0412_2325.md), [first diagnostic](docs/summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram)
+[Without rounds in flight](docs/work/findings_0412_2120.md), [in flight](docs/work/findings_0412_2310.md), [writer threads](docs/work/findings_0412_2325.md) ([three runs](docs/work/findings_0512_0135.md)), [first diagnostic](docs/summary.md#skipping-the-copy-the-cpu-writes-straight-into-vram)
 
 ## Paths already walked
 
