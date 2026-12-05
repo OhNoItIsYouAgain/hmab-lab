@@ -1,6 +1,6 @@
 # Plan - step 3e: `--inflight N`, rounds in flight
 
-Status: **approved by the user 2026-12-04**; not implemented yet. The decisions at the end are taken as proposed. Written 2026-12-04 on the M1 side; step 3e of [findings_0412_1455.md](findings_0412_1455.md).
+Status: **approved by the user 2026-12-04; implemented and measured**: [findings_0412_1540.md](findings_0412_1540.md) (M1), [findings_0412_1640.md](findings_0412_1640.md) (PC), [findings_0412_1730.md](findings_0412_1730.md) and [findings_0412_1735.md](findings_0412_1735.md) (`inflight-wide`), vulkan-lab [findings_0412_2310.md](findings_0412_2310.md). The decisions at the end are taken as proposed. Written 2026-12-04 on the M1 side; step 3e of [findings_0412_1455.md](findings_0412_1455.md).
 
 ## Why
 

@@ -16,7 +16,7 @@ Shared by every agent working in this repository (Codex reads this file; `CLAUDE
 - Building, running, testing and measuring are Makefile targets. Every lab exposes the same names: `all`, `run`, `check`, `sweep`, `sweep-all`, `help`, `clean`. The root `Makefile` forwards them to the lab chosen by `LAB` (default `metal-lab`), e.g. `make check LAB=cuda-lab`.
 - New automation starts as a Makefile target, not as a loose command in a README.
 - Where `make` is not available (plain Windows PowerShell), `cuda-lab/build.ps1 -Action <target>` and `vulkan-lab/build.ps1 -Action <target>` mirror the same target names. Keep the two in sync when adding or renaming a target.
-- Lab-specific extras are allowed next to the common names: `diag` runs the diagnostic tools (cuda-lab: `STEP=build|cpu|mem|gpu|pattern|sched|all`, tools in `cuda-lab/diag/`; metal-lab: `STEP=cpu|phase|all`, builds `cuda-lab/diag/cpu_bench.cpp` with Apple clang and `metal-lab/diag/cpu_phase.mm`). `profile` records one run with the platform profiler (`ARGS="<flags>"`; metal-lab: Instruments, Metal System Trace; cuda-lab: `PROFILER=nsys|ncu`, `KERNEL=<name>`) into `<lab>/profiles/profile-<stamp>.*`, not `results/`. Every lab's `profiles/` is git-ignored and never committed: recordings contain device identifiers and paths. See `docs/TWEAK_REFERENCE.md`.
+- Lab-specific extras are allowed next to the common names: `diag` runs the diagnostic tools (cuda-lab: `STEP=build|cpu|mem|gpu|pattern|sched|rebar|nvapi|all`, tools in `cuda-lab/diag/`; metal-lab: `STEP=cpu|phase|all`, builds `cuda-lab/diag/cpu_bench.cpp` with Apple clang and `metal-lab/diag/cpu_phase.mm`). `profile` records one run with the platform profiler (`ARGS="<flags>"`; metal-lab: Instruments, Metal System Trace; cuda-lab: `PROFILER=nsys|ncu`, `KERNEL=<name>`) into `<lab>/profiles/profile-<stamp>.*`, not `results/`. vulkan-lab has neither yet: its `diag` and `profile` print a note and exit with an error. Every lab's `profiles/` is git-ignored and never committed: recordings contain device identifiers and paths. See `docs/TWEAK_REFERENCE.md`.
 - cuda-lab on Windows builds two binaries that differ only in the host compiler of the CPU phase: `hmab.exe` (clang-cl, main) and `hmab-msvc.exe` (MSVC, reference). `CPU_BUILD=clang|msvc` (`build.ps1 -CpuBuild`) selects the one that `run`, `check`, `sweep`, `sweep-all` and `help` use; sweeps of the reference build are written as `<preset>[-wait-spin]-cpu-msvc-<stamp>.csv`. The CPU-phase compiler flags live only in `cuda-lab/cpu-flags.txt`, read by both `CMakeLists.txt` and `make diag`; change them there, never in one of the two.
 
 ## 3. The project runs on macOS and Windows
@@ -25,7 +25,7 @@ Shared by every agent working in this repository (Codex reads this file; `CLAUDE
 - `common/` and `docs/hmab-protocol.md` are shared: code in `common/` must compile with clang (C++ and Metal), with MSVC and nvcc, and as HLSL with `dxc` (vulkan-lab). No POSIX-only or Windows-only API there; platform code stays in the labs.
 - Python scripts use the standard library only and `pathlib` for paths; they run with any Python 3.9+ on both systems.
 - Line endings are LF everywhere (repository and working trees), enforced by [.gitattributes](.gitattributes) regardless of `core.autocrlf`. Scripts that write files write LF themselves: `csv` writers get `lineterminator="\n"` (the default is CRLF on every OS) and text files are opened with `newline="\n"`. Never commit a whole-file line-ending rewrite together with a content change.
-- All labs keep the same CLI flags, CSV columns and preset grids, so results can be joined row by row. A change to one is a protocol change and lands in every lab and in `docs/hmab-protocol.md` together. Lab-only variants and presets (cuda-lab `writewatch`, vulkan-lab `rebar`) are marked in the protocol.
+- All labs keep the same CLI flags, CSV columns and preset grids, so results can be joined row by row. A change to one is a protocol change and lands in every lab and in `docs/hmab-protocol.md` together. Lab-only options, variants and presets (`--track writewatch` in cuda-lab and vulkan-lab, Windows only; vulkan-lab variant F with presets `rebar` and `rebar-threads`; `usecase` in metal-lab and cuda-lab) are marked in the protocol.
 
 ## 4. Reference environments
 
@@ -66,7 +66,7 @@ vulkan-lab runs on the same machine and toolchain, plus the Vulkan SDK row below
 | CPU | Intel Core i5-14500 (6 P-cores with HT + 8 E-cores, 20 threads) |
 | GPU | NVIDIA GeForce RTX 3090, 24 GB, PCIe 4.0 x16 (observed under load) |
 | Resizable BAR | on: BAR1 32768 MiB; Vulkan CPU-visible VRAM heap 24322 MiB (memory type 5). Checked 2026-12-04, step 3d |
-| Vulkan | loader 1.4.363.1 (replaced by the LunarG Vulkan SDK 1.4.363.1, installed 2026-12-04 20:45; before that 1.4.357 with driver 621.47 and 1.4.341 with 610.88); headers v1.4.341 vendored in `third_party/vulkan-headers` for `make diag STEP=rebar` |
+| Vulkan | loader 1.4.363.1 from the LunarG Vulkan SDK 1.4.363.1, installed 2026-12-04 20:45 (before that 1.4.357 with driver 621.47 and 1.4.341 with 610.88); headers v1.4.341 vendored in `third_party/vulkan-headers`, used by vulkan-lab and by cuda-lab's `make diag STEP=rebar` |
 | Vulkan SDK | LunarG 1.4.363.1 in `C:\VulkanSDK\1.4.363.1` (`VULKAN_SDK`), for the Vulkan lab: `dxc` 1.9.0.5512 with SPIR-V code generation (the Windows SDK `dxc` has none), `glslc` (shaderc v2026.4), `spirv-val`, and the validation layer (`HMAB_VK_VALIDATION=1`) |
 | NVAPI | SDK commit `51e5aae` (R620-Developer SDK, MIT) vendored in `third_party/nvapi` (headers + `amd64/nvapi64.lib`) for `make diag STEP=nvapi`; runtime `nvapi64.dll` from the driver |
 
@@ -90,7 +90,7 @@ Two machines (M1 and the Windows PC), often two agents, share one plan through t
   3. Raw data: a table of the result files used, each with what it contains.
   4. Verdict: the conclusions first, in a few numbered points.
   5. One section per question or open issue, with the numbers and the CSV each number comes from.
-  6. **Status and next steps**: a table `Step | Machine | Status | What`, statuses `done` / `open` / `planned`. A step for the other machine is written so that an agent there can do it without asking: files to touch, command to run, where results go, expected checksums, how to read the outcome.
+  6. **Status and next steps**: a table `Step | Machine | Status | What`, statuses such as `done`, `open`, `next`, `candidate`, `planned`, `parked`, or a condition it waits for (`wait for DirectDough`, `routine check only`). A step for the other machine is written so that an agent there can do it without asking: files to touch, command to run, where results go, expected checksums, how to read the outcome.
 - The status table of the newest report is the only current plan. A new report carries the still-open steps over from the previous one.
 - When a report supersedes an earlier one, add one status line at the top of the earlier report pointing to the new one. Otherwise old reports and `docs/findings.md` predictions are not rewritten: they are the record of what was believed when.
 

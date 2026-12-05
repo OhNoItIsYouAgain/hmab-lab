@@ -1,6 +1,6 @@
 # metal-lab
 
-HMAB on Apple Silicon (Metal). The workload contract, variants and CSV format are defined in [../docs/hmab-protocol.md](../docs/hmab-protocol.md); background in [../docs/wydajnosc-rekompilacji-gier.md](../docs/wydajnosc-rekompilacji-gier.md).
+HMAB on Apple Silicon (Metal). The workload contract, variants and CSV format are defined in [../docs/hmab-protocol.md](../docs/hmab-protocol.md); background in [../docs/reddit-thread.md](../docs/reddit-thread.md).
 
 A single M1 can measure two things that cannot be separated on a PC:
 
@@ -19,7 +19,7 @@ macOS on Apple Silicon, Xcode with the Metal toolchain (`xcrun metal`), Python 3
 ```sh
 make                      # build/hmab + build/hmab.metallib
 make check                # invariant: every variant -> the same checksum
-make sweep PRESET=ab      # ab|rounds|state|recomp|dispatches|crossover|latency
+make sweep PRESET=ab      # ab|rounds|state|recomp|dispatches|crossover|latency|blockfill|tracking|gpureads|gather|inflight|inflight-wide
 make sweep-all            # all presets in a row
 make usecase USECASE=scattered   # the shared-buffer path of that workload; cuda-lab runs the copy-per-range path
 make help                 # all program flags
@@ -59,6 +59,6 @@ Unexplained [UNVERIFIED]: in the `dispatches` preset the CPU time of variant A g
 
 ## Limitations
 
-- CPU logic is single-threaded (like the bottleneck in the report); multi-threaded command encoding is not measured yet.
+- CPU logic is single-threaded by default (like the bottleneck in the report); `--threads N` splits the CPU's writes (`tracking` runs 1-8 threads). Multi-threaded command encoding is not measured.
 - `--upload spans` encodes one blit per range; `--upload gather` copies the same ranges with one compute kernel per round (`docs/work/findings_0412_1205.md` for the PC side).
 - Results depend on power state and temperature; measure on AC power with no other load.

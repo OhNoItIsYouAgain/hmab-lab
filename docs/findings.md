@@ -171,6 +171,8 @@ Falsified if: the 3090 C full beats the M1 A in any row (emulated regime), or th
 
 ## H8. Correction of the source conversation's model
 
+The source conversation was a ChatGPT export in Polish; it was removed from the repository on 2026-12-05, and its model is quoted below in full. The Reddit posts it discussed are in [reddit-thread.md](reddit-thread.md).
+
 - "UMA fixes the memory problem" - **partial**. UMA removes copies and write tracking (H1, H5). It does not remove the CPU cost of touching data (H2), the round-trip latency (H6) or the command overhead (H4, H7).
 - The interactive model in the conversation (40 GB/s on M1, full transfers on PC, no CPU, no latency) - **incorrect in structure**: the term it left out (CPU phase) is the largest one measured, and the latency it left out sets a floor on exchange frequency.
 - Particles over fractals: confirmed - pure GPU arithmetic is the smallest cost here.

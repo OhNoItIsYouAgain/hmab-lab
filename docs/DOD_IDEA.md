@@ -29,11 +29,11 @@ Consequence for anything measured here: in a browser the CPU-GPU exchange goes t
 ## Claims from the chat that this repository contradicts or does not support
 
 - "The GPU is idle 80% of the time" - no measurement here; in HMAB the GPU's share depends entirely on the workload and the variant.
-- "Send the change buffer through ReBAR" - DirectDough measured CPU writes into ReBAR as fine but CPU reads at ~0.10 GB/s, so ReBAR suits a write-only upload path, not anything the CPU reads back. HMAB has no ReBAR variant yet (step 3d, needs D3D12 or Vulkan).
+- "Send the change buffer through ReBAR" - DirectDough measured CPU writes into ReBAR as fine but CPU reads at ~0.10 GB/s, so ReBAR suits a write-only upload path, not anything the CPU reads back. HMAB measured it later as vulkan-lab variant F: it wins while little is read back or with rounds in flight, with one writer thread or small spans ([decision map, question 4](decision-map.md)).
 - "The CPU computes the logic of hundreds of thousands of entities in a fraction of a millisecond" - plausible for simple per-entity updates in contiguous arrays, untested here; HMAB's CPU phase on 32 MB takes milliseconds.
 
 ## Possible experiments, if this becomes a direction
 
-1. **A WebGPU lab** next to metal-lab and cuda-lab, running the same workload contract in a browser (`common/hmab_spec.h` ported to WGSL), to measure what the browser layer adds to each exchange. Same checksums as the native labs.
+1. **A WebGPU lab** next to metal-lab, cuda-lab and vulkan-lab, running the same workload contract in a browser (`common/hmab_spec.h` ported to WGSL), to measure what the browser layer adds to each exchange. Same checksums as the native labs.
 2. **An indirect-draw preset**: the GPU culls and writes its own draw list against a CPU that issues N draws per frame, to put a number on the draw-call argument.
 3. **A change-list variant**: the CPU knows exactly what it wrote (ECS style), packs it into one buffer and uploads it in one command - the native-engine counterpart of the emulator's tracking path.

@@ -1,6 +1,6 @@
 # HMAB - protocol shared by metal-lab, cuda-lab and vulkan-lab
 
-Heterogeneous Memory Architecture Benchmark. It does not measure GPU power; it measures the cost of CPU and GPU cooperating over one state - the problem from [wydajnosc-rekompilacji-gier.md](wydajnosc-rekompilacji-gier.md): an Xbox emulator on PC has to keep two copies of memory (RAM and VRAM) and sync them every frame.
+Heterogeneous Memory Architecture Benchmark. It does not measure GPU power; it measures the cost of CPU and GPU cooperating over one state - the problem from [reddit-thread.md](reddit-thread.md): an Xbox emulator on PC has to keep two copies of memory (RAM and VRAM) and sync them every frame.
 
 All labs implement the same workload, the same CLI flags and the same CSV format, so results line up row by row. vulkan-lab (added 2026-12-04, PC) runs the workload on Vulkan compute; its differences are marked "vulkan" below ([work/PLAN_vulkan.md](work/PLAN_vulkan.md)).
 
@@ -17,17 +17,11 @@ A frame is `--rounds` rounds. One round:
 1. **CPU mutate** - the CPU overwrites `round(dirty * slots)` slots chosen by `hmab_slot(frame, round, i)` with `hmab_spawn` values (write without read; duplicate slots write equal values). CPU code computes the eight per-round seeds once with `hmab_spawn_seed(frame, round, c)` and writes `hmab_spawn_from_seed(p, seed[c], c)`, which is bit-identical to `hmab_spawn` but does not depend on the compiler hoisting the seed out of the particle loop (MSVC does not; `docs/work/findings_0312_2315.md`, `findings_0312_2325.md`). GPU kernels may keep calling `hmab_spawn`. With `--threads N` (default 1) the spans are written by N CPU threads: thread `t` writes only the spans whose slot lies in its own range (`hmab_part_range` in `common/hmab_pool.h`), and range edges fall on `--page` boundaries (`hmab_align_slots`), so no memory and no tracking page is written by two threads. The state, the slot list and the write-fault count are identical for every N; only timing changes. `--threads` applies to the mutate step; the readback count stays on one thread.
 2. **CPU readback** - the CPU counts particles with `pos.x > 0` in the prefix `[0, readback * N)`. The result (an integer) is the decision for the GPU.
 3. **GPU integrate** - each particle takes `--work` steps: `v = fma(cen - p, DT, v) * DAMP; p = fma(v, DT, p)`, where `cen = hmab_center(count)`. Split into `--dispatches` dispatches. With `--gpu-reads N` (default 1) the GPU first makes N-1 read-only passes over the whole state (`read_pass`: the state read as 16-byte words by consecutive threads, every word XORed into a small counter, so the pass cannot be optimized away); integrate is the N-th pass. The read passes read where the variant keeps the state (shared memory, VRAM, or host memory over PCIe for zero-copy) and write nothing to it, so the state does not depend on N.
-4. **Fence** - the CPU waits for the GPU before the next round (a real dependency in both directions). `--wait block` (default) sleeps in the API's blocking wait (`waitUntilCompleted`, `cudaStreamSynchronize` with blocking sync); `--wait spin` polls the completion status in a loop (`MTLCommandBuffer.status`, `cudaStreamQuery`), like a game render thread spinning on its fence. The wait mode never changes the state, only timing: a blocking wait lets the CPU idle and the next CPU phase start slower (`docs/work/findings_0312_2340.md`).
+4. **Fence** - the CPU waits for the GPU before the next round (a real dependency in both directions). `--wait block` (default) sleeps in the API's blocking wait (`waitUntilCompleted`, `cudaStreamSynchronize` with blocking sync, `vkWaitForFences`); `--wait spin` polls the completion status in a loop (`MTLCommandBuffer.status`, `cudaStreamQuery`, `vkGetFenceStatus`), like a game render thread spinning on its fence. The wait mode never changes the state, only timing: a blocking wait lets the CPU idle and the next CPU phase start slower (`docs/work/findings_0312_2340.md`).
 
 The frame index counts from 0 including warmup.
 
 ### Rounds in flight (`--inflight N`, added 2026-12-04)
-
-vulkan-lab (added 2026-12-04, phase 3) has the same mode:
-- Each slot has its own command buffer, fence and timestamp pair.
-- The gather is one dispatch that reads the slot's item list in place, so `copy_cmds` counts 1 for it, as on metal.
-- **F with rounds in flight** is vulkan-lab only. Its N + 1 staging copies are in CPU-visible VRAM and the state in plain VRAM, so the gather reads VRAM instead of system memory. It is C gather with the staging in VRAM; the double write of synchronous F disappears, since the count reads the lagged readback.
-- At `--inflight 0` F is the synchronous variant above.
 
 `--inflight 0` (default) is the synchronous round above. With `--inflight N`, 1 <= N <= 16, up to N rounds are in flight and the CPU no longer waits for every round. Design and reasons: `docs/work/PLAN_inflight.md`.
 
@@ -35,8 +29,14 @@ vulkan-lab (added 2026-12-04, phase 3) has the same mode:
 - The CPU cannot write the state while the GPU still integrates earlier rounds, so every variant stages its writes. There are N + 1 host-visible staging copies of the state. Round g's mutate writes into copy g mod (N + 1), and the gather kernel of `--upload gather` copies the written ranges into the state: shared buffer (A), private buffer (B), VRAM (C) or mapped host memory (D).
 - The decision of round g is the count over the readback prefix of the state after round g - N; the initial state is used for g < N. The GPU copies that prefix into readback slot g mod (N + 1) after each integrate. The CPU waits on round g - N right before counting, and on round g - N - 1 before reusing the staging copy. The count does not include the CPU's own newer writes.
 - E keeps everything on the GPU. After round g's integrate, a count kernel writes the decision of round g + N into a ring of N + 1 counters.
-- Allowed: A, D and E; B and C with `--upload gather --download readback`. `--threads`, `--dispatches`, `--gpu-reads` and `--wait` work as before. `--state-mb` is at most 64. Other combinations exit with code 2.
-- `copy_cmds` per round: gather (1 on metal, 2 on nvidia, 0 without writes) plus 1 for the readback copy. `wait_ms` is the time blocked on old rounds, `gpu_ms` the sum of the retired rounds' GPU time.
+- Allowed: A, D, E and F (vulkan); B and C with `--upload gather --download readback`. `--threads`, `--dispatches`, `--gpu-reads` and `--wait` work as before. `--state-mb` is at most 64. Other combinations exit with code 2.
+- `copy_cmds` per round: gather (1 on metal and vulkan, 2 on cuda, 0 without writes) plus 1 for the readback copy. `wait_ms` is the time blocked on old rounds, `gpu_ms` the sum of the retired rounds' GPU time.
+
+vulkan-lab (added 2026-12-04, phase 3) has the same mode:
+- Each slot has its own command buffer, fence and timestamp pair.
+- The gather is one dispatch that reads the slot's item list in place, so `copy_cmds` counts 1 for it, as on metal.
+- **F with rounds in flight** is vulkan-lab only. Its N + 1 staging copies are in CPU-visible VRAM and the state in plain VRAM, so the gather reads VRAM instead of system memory. It is C gather with the staging in VRAM; the double write of synchronous F disappears, since the count reads the lagged readback.
+- At `--inflight 0` F is the synchronous variant in [Variants](#variants) below.
 
 ## Variants
 
@@ -44,19 +44,19 @@ vulkan-lab (added 2026-12-04, phase 3) has the same mode:
 |---|---|---|
 | A `uma` | metal | one `MTLStorageModeShared` buffer, CPU and GPU read and write it directly |
 | B `dual` | metal | host copy + private GPU copy synced with blit copies; discrete-GPU discipline played out on UMA |
-| C `dual` | nvidia | pinned RAM (`cudaHostAlloc`) + VRAM, `cudaMemcpyAsync` both ways |
-| D `zerocopy` | nvidia | GPU reads and writes mapped pinned memory over PCIe |
+| C `dual` | cuda | pinned RAM (`cudaHostAlloc`) + VRAM, `cudaMemcpyAsync` both ways |
+| D `zerocopy` | cuda | GPU reads and writes mapped pinned memory over PCIe |
 | C `dual` | vulkan | host-visible system memory (CPU-cached type) + device-local VRAM, `vkCmdCopyBuffer` both ways |
 | D `zerocopy` | vulkan | GPU reads and writes host-visible system memory over PCIe; the uncached (write-combined) type, so the CPU's count reads uncached memory (`docs/work/findings_0412_2105.md`) |
-| F `rebar` | vulkan | the state in device-local, host-visible VRAM (resizable BAR): the CPU writes it in place and never reads it; the count reads a host copy of the readback prefix, which one GPU copy fills after every round and into which the CPU also writes its prefix spans |
+| F `rebar` | vulkan | the state in device-local, host-visible VRAM (resizable BAR): the CPU writes it in place and never reads it; the count reads a host copy of the readback prefix, which one GPU copy fills after every round and into which the CPU also writes its prefix spans (on `--threads` threads) |
 | E `gpu` | all | CPU logic (respawn, count) as GPU kernels, one sync per frame; baseline |
 
-Copy policies for `dual` (metal B and nvidia C):
+Copy policies for `dual` (metal B, cuda C and vulkan C):
 
 - `--upload full` - the whole state host->GPU every round (what the emulator does: "copy 32 MB").
 - `--upload spans` - only the written slots, sorted and merged into contiguous ranges; one copy command per range. vulkan: one `vkCmdCopyBuffer` with one region per range; `copy_cmds` still counts one per range, so the column matches the other labs (the same holds for `pages`).
-- `--upload pages` - `--page`-sized pages containing writes; `--track soft` derives them from the slot list, `--track mprotect` catches write faults like a recompiler (pages protected `PROT_READ`, a SIGBUS/SIGSEGV handler marks the page and lifts the protection, after the round protection goes back on the dirty pages). `--track writewatch` (cuda-lab on Windows only) allocates the host copy with `MEM_WRITE_WATCH`, calls `ResetWriteWatch` right before the CPU writes of a round (so DMA from the previous GPU phase is not reported) and `GetWriteWatch` after them; it takes no faults and finds the same pages as `mprotect`. macOS has no equivalent; metal-lab keeps `soft` and `mprotect`.
-- `--upload gather` (added 2026-12-04) - the same ranges as `spans`, moved by one GPU kernel instead of one copy command per range. The ranges are split into items of at most 4 KiB, each an offset and a length, built on the CPU (`track_ms`). nvidia C: the item list goes to a GPU buffer with one copy, then one kernel launch, a warp per item, reads pinned RAM over PCIe (zero-copy) and writes VRAM. metal B: the item list sits in a shared buffer that the kernel reads in place (no list copy on UMA); one compute dispatch, 32 threads per item, reads the shared host buffer and writes the private buffer. `up_mb` counts the state bytes, as for `spans`; the item list (8 bytes per item) is not counted. vulkan C: as metal B, the item list sits in host-visible memory that the dispatch reads in place, 32 threads per item. `copy_cmds` counts the commands actually issued per round: 2 in cuda-lab (list copy and kernel), 1 in metal-lab and vulkan-lab (kernel), 0 when nothing was written. Motivation: one copy call per range costs ~2 us in CUDA (and ~1.3 us per blit in Metal), while one gather kernel costs 0.02-0.06 us per range on the PC (`docs/work/findings_0412_1130.md`).
+- `--upload pages` - `--page`-sized pages containing writes; `--track soft` derives them from the slot list, `--track mprotect` catches write faults like a recompiler (pages protected `PROT_READ`, a SIGBUS/SIGSEGV handler marks the page and lifts the protection, after the round protection goes back on the dirty pages). `--track writewatch` (cuda-lab and vulkan-lab, Windows only) allocates the host copy with `MEM_WRITE_WATCH`, calls `ResetWriteWatch` right before the CPU writes of a round (so DMA from the previous GPU phase is not reported) and `GetWriteWatch` after them; it takes no faults and finds the same pages as `mprotect`. macOS has no equivalent; metal-lab keeps `soft` and `mprotect`.
+- `--upload gather` (added 2026-12-04) - the same ranges as `spans`, moved by one GPU kernel instead of one copy command per range. The ranges are split into items of at most 4 KiB, each an offset and a length, built on the CPU (`track_ms`). cuda C: the item list goes to a GPU buffer with one copy, then one kernel launch, a warp per item, reads pinned RAM over PCIe (zero-copy) and writes VRAM. metal B: the item list sits in a shared buffer that the kernel reads in place (no list copy on UMA); one compute dispatch, 32 threads per item, reads the shared host buffer and writes the private buffer. `up_mb` counts the state bytes, as for `spans`; the item list (8 bytes per item) is not counted. vulkan C: as metal B, the item list sits in host-visible memory that the dispatch reads in place, 32 threads per item. `copy_cmds` counts the commands actually issued per round: 2 in cuda-lab (list copy and kernel), 1 in metal-lab and vulkan-lab (kernel), 0 when nothing was written. Motivation: one copy call per range costs ~2 us in CUDA (and ~1.3 us per blit in Metal), while one gather kernel costs 0.02-0.06 us per range on the PC (`docs/work/findings_0412_1130.md`).
 - `--download full|readback` - the whole state or only the readback prefix from GPU to host.
 
 Coherence rule: `full` and `pages` also copy bytes the CPU did not write, so they require `--download full`; `spans` and `gather` copy only written bytes and allow `--download readback`. The program rejects other combinations with exit code 2.
@@ -65,7 +65,7 @@ Coherence rule: `full` and `pages` also copy bytes the CPU did not write, so the
 
 Within one lab, every variant and every copy policy with the same parameters ends with an identical checksum (FNV-1a 64 over the state bytes). All values come from hashes through exact float operations, and the only floating-point code (integrate) is the same kernel. Different workloads must give different checksums (the state must not stand still). `make check` verifies this.
 
-Bit equality across labs is not required: Metal compiles with fast-math by default and CUDA has its own fma contraction rules. Observed so far: they come out equal, e.g. all 162 rows of the `inflight` preset in both wait modes (`docs/work/findings_0412_1640.md`) and the `gather` preset (`findings_0412_1520.md`). vulkan-lab gives cuda-lab's checksums on all four `make check` cases (`findings_0412_2105.md`).
+Bit equality across labs is not required: Metal compiles with fast-math by default and CUDA has its own fma contraction rules. Observed so far: they come out equal, e.g. all 162 rows of the `inflight` preset in both wait modes (`docs/work/findings_0412_1640.md`) and the `gather` preset (`findings_0412_1520.md`). vulkan-lab gives cuda-lab's checksums in every workload of the 11 shared presets (`findings_0412_2240.md`) and in all 70 `inflight` and `inflight-wide` workloads per wait mode (`findings_0412_2310.md`).
 
 ## CSV
 
@@ -90,7 +90,7 @@ Times in ms, averaged per frame (except the frame time median and p95):
 
 ## Presets (`make sweep PRESET=...`)
 
-Every sweep takes `WAIT=block|spin` (default `block`) and `FRAMES` / `WARMUP` (default 60 / 10), e.g. `make sweep PRESET=crossover WAIT=spin`. A spin sweep writes `results/<preset>-wait-spin-<stamp>.csv`. Both labs write a JSON with the environment next to every result CSV.
+Every sweep takes `WAIT=block|spin` (default `block`) and `FRAMES` / `WARMUP` (default 60 / 10), e.g. `make sweep PRESET=crossover WAIT=spin`. A spin sweep writes `results/<preset>-wait-spin-<stamp>.csv`. Every lab writes a JSON with the environment next to every result CSV.
 
 | Preset | Question |
 |---|---|

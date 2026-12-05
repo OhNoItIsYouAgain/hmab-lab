@@ -11,7 +11,7 @@ and the checksum contract follow [`../docs/hmab-protocol.md`](../docs/hmab-proto
 | E `gpu` | State, mutation and integer reduction in VRAM; one fence per frame |
 
 `dual` implements `--upload full|spans|pages|gather`, `--download full|readback`, and
-`--track soft|mprotect`. Full and page uploads require a full download to avoid
+`--track soft|mprotect|writewatch` (`writewatch` on Windows only). Full and page uploads require a full download to avoid
 overwriting current GPU state with stale host bytes. Span uploads merge duplicate
 and contiguous spans and allow downloading only the readback prefix. `gather` copies
 the same ranges as `spans` with one kernel (a warp per item of at most 4 KiB reads pinned
@@ -30,8 +30,8 @@ own host compiler. `build/hmab.exe` compiles it with clang-cl `-msse4.2` (128-bi
 with a 32-bit integer multiply, the counterpart of the M1's NEON); everything else is built
 by nvcc with MSVC as host compiler, which is the only host compiler nvcc accepts on Windows.
 `build/hmab-msvc.exe` is the reference build with the CPU phase compiled by MSVC; it is
-bit-identical and about 2x slower on the CPU phase (MSVC does not vectorize it; step 1f
-report in `docs/work`). `make <target> LAB=cuda-lab CPU_BUILD=msvc` (or
+bit-identical and up to 4.3x slower on the CPU phase (MSVC does not vectorize it;
+`docs/work/findings_0312_2350.md`). `make <target> LAB=cuda-lab CPU_BUILD=msvc` (or
 `build.ps1 -CpuBuild msvc`) runs `run`, `check`, `sweep` and `help` with the reference build;
 its sweeps are written as `<preset>[-wait-spin]-cpu-msvc-<stamp>.csv`. Every sweep JSON
 records `cpu_phase_build`. The CPU-phase compiler flags are in `cpu-flags.txt`, shared by
@@ -137,13 +137,13 @@ With the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home) installed,
 (`--variant rebar`, the state in CPU-visible VRAM shared with CUDA) is on branch
 `wip/rebar-variant`, deliberately not merged. Driver 610.88 did not let CUDA import that memory (report
 `docs/work/findings_0412_1100.md`). 621.47 does, but places the exported allocation in system RAM:
-the import works, yet the GPU reads it at PCIe speed, like zero-copy (`docs/work/findings_0412_1600.md`). On `main` the variant would carry the name of ReBAR while measuring zero-copy, so it stays on its branch until a driver places that memory in VRAM.
+the import works, yet the GPU reads it at PCIe speed, like zero-copy (`docs/work/findings_0412_1600.md`). On `main` the variant would carry the name of ReBAR while measuring zero-copy, so it stays on its branch until a driver places that memory in VRAM. Variant F itself, without CUDA, is measured in vulkan-lab ([decision map, question 4](../docs/decision-map.md)).
 
 `make diag STEP=nvapi` (step 3d-F probe) tries the D3D12 route: CPU-visible VRAM from
 NVIDIA's NVAPI extension (headers and import library vendored in `third_party/nvapi`, MIT),
 shared with CUDA. It writes one CSV row per call. On driver 610.88 the memory lands in VRAM,
 but D3D12 does not share CPU-accessible heaps, so CUDA cannot import it (report
-`docs/work/findings_0412_1145.md`). Rerun it, with `rebar.exe info`, after driver updates.
+`docs/work/findings_0412_1145.md`); unchanged on 621.47 (`docs/work/findings_0412_1600.md`). Rerun it, with `rebar.exe info`, after driver updates.
 
 ## Measurements and interpretation
 
