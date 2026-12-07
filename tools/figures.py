@@ -50,6 +50,14 @@ EXCLUDED = {
     "cuda-lab/results/crossover-20261204-183454.csv":
         "one row (C dual full, dirty 0.5, readback 0.25) ended in a wrong state; not reproduced in 60 reruns "
         "(docs/work/findings_0412_1855.md); replaced by crossover-20261204-185303",
+    # d3d12-lab phase 2: the first ab, rounds and state ran while a game (idle, at its menu) held the GPU
+    # (docs/work/findings_0712_1900.md); each was run again with the GPU idle.
+    "d3d12-lab/results/ab-20261207-155238.csv": "a game held the GPU during the run; replaced by ab-20261207-172843",
+    "d3d12-lab/results/rounds-20261207-155438.csv": "a game held the GPU during the run; replaced by rounds-20261207-181909",
+    "d3d12-lab/results/state-20261207-160203.csv": "a game held the GPU during the run; replaced by state-20261207-173801",
+    "d3d12-lab/results/rounds-20261207-173044.csv":
+        "one row (D zerocopy, 32 MB, 8 rounds) ended in a wrong state; not reproduced in 60 reruns of that row "
+        "(docs/work/findings_0712_1900.md, verdict 6); replaced by rounds-20261207-181909",
 }
 
 

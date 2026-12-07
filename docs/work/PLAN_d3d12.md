@@ -75,7 +75,8 @@ Written 2026-12-07 on the PC, when the user opened the full lab after [findings_
    - Exit: `check` passes, and the checksums equal vulkan-lab's on the check cases.
    - **Done 2026-12-07 15:45** ([findings_0712_1545.md](findings_0712_1545.md)).
 2. **Measurements.** The shared presets plus `rebar` and `rebar-threads`, against vulkan-lab and cuda-lab with the same workloads. Focus: the `gather` and `blockfill` grids, where one call per range costs most.
-3. **Options, if phase 2 asks for them:**
+   - **Done 2026-12-07 19:00** ([findings_0712_1900.md](findings_0712_1900.md)): one `CopyBufferRegion` per range is D3D12's one loss (C spans 1.7-2.2x vulkan-lab's frame); everything else ties, and thousands of small dispatches run faster than on Vulkan. CopyBufferRegions (Agility SDK) is NATIVE on this driver but saves only 6-8 % per range.
+3. **Options, if phase 2 asks for them** (phase 2 asked for none: the loss is the per-call CPU cost, which a COPY queue does not remove):
    - copies on a COPY queue, as the port does;
    - copies recorded on several threads;
    - write faults with a CPU staging copy (above).

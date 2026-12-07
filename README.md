@@ -126,7 +126,7 @@ Each of these was measured on both machines where it applies; the link has the n
   - 64 KiB blocks with 4 KiB sub-bits;
   - ~6,000 checks and ~400 copies per frame;
   - blocks coming back only when the CPU touches them.
-- **The D3D12 copy-granularity answer, inside the workload.** One `CopyBufferRegion` costs ~0.19 us to record, between Vulkan's ~0.03 us per region and CUDA's ~1.5-2.5 us per call. In an isolated test, one call per 256-byte range lost to whole 64 KiB blocks somewhere between ~6,000 and ~11,000 ranges, and a gather dispatch beat both ([findings_0712_1515](docs/work/findings_0712_1515.md)). [d3d12-lab/](d3d12-lab/) now runs the workload and gives vulkan-lab's states on the check cases ([findings_0712_1545](docs/work/findings_0712_1545.md)); its measurements are next.
+- **The D3D12 copy-granularity answer, inside the workload.** One `CopyBufferRegion` costs ~0.19 us to record, between Vulkan's ~0.03 us per region and CUDA's ~1.5-2.5 us per call. In an isolated test, one call per 256-byte range lost to whole 64 KiB blocks somewhere between ~6,000 and ~11,000 ranges, and a gather dispatch beat both ([findings_0712_1515](docs/work/findings_0712_1515.md)). Inside the workload ([findings_0712_1900](docs/work/findings_0712_1900.md)): C spans run 1.7-2.2x vulkan-lab's frame wherever ranges are many, gather, whole pages and F tie Vulkan, and thousands of small dispatches run faster than on Vulkan. `CopyBufferRegions` (Agility SDK 1.620+) is native on driver 621.47 but saves only 6-8 % per range. Open: whether the dispatch gap is the API or the driver's handling of a repeated pipeline bind.
 - **Gather on the workloads it was never run on**, mostly where zero-copy is the fastest measured strategy ([decision map, "How well the rule fits"](docs/decision-map.md#how-well-the-rule-fits)).
 - **Real workloads.** Every pattern here is synthetic. A plan to measure games and an emulator, and to replay what is measured as a trace, is in [PLAN_gamemetrics.md](docs/work/PLAN_gamemetrics.md).
 - **Two Vulkan details:**
@@ -162,7 +162,7 @@ Three labs implement one workload contract ([common/hmab_spec.h](common/hmab_spe
 | [vulkan-lab/](vulkan-lab/) | any Vulkan 1.1 GPU, Vulkan compute | Windows (LunarG Vulkan SDK, Visual Studio Build Tools, CMake, clang-cl), Linux or macOS (MoltenVK, not run yet), Python 3 |
 | [d3d12-lab/](d3d12-lab/) | any D3D12 GPU with shader model 6.0, D3D12 compute; variant F needs NVIDIA (NVAPI) | Windows (Visual Studio Build Tools with the Windows SDK, CMake, clang-cl), Python 3 |
 
-d3d12-lab (added 2026-12-07) is vulkan-lab ported to D3D12. So far it has been checked on `make check` and against vulkan-lab's states on the check cases; its preset runs come next.
+d3d12-lab (added 2026-12-07) is vulkan-lab ported to D3D12: `make check` passes, its states equal vulkan-lab's, and every preset has been run against vulkan-lab and cuda-lab ([findings_0712_1900](docs/work/findings_0712_1900.md)).
 
 ```sh
 make check                            # every variant ends in the same state
