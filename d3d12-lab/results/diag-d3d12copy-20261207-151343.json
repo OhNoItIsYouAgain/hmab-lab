@@ -1,0 +1,27 @@
+{
+  "created_at": "2026-12-07T14:13:43.998492+00:00",
+  "preset": "diag-d3d12copy",
+  "note": "d3d12copy: cost of one ID3D12GraphicsCommandList::CopyBufferRegion. Ranges of the rebar blockfill grid, spans paths (findings_0412_1100 Q3): 32 MB state, spans 256 B / 4 KiB, fills 0.01-0.9, slots of hmab_cpu_mutate(frame 0, round 0, 1 thread) merged into runs; copyq-blocks: runs of dirty 64 KiB blocks. Source UPLOAD heap (system RAM), destination DEFAULT heap (VRAM). copyq-*: one CopyBufferRegion per range on a COPY queue; direct-spans: the same on a DIRECT queue; gather-spans: one compute dispatch, 4 KiB items, one 64-thread group per item, item list written into an UPLOAD buffer during the recording. record_ms: recording only; issue_ms: allocator reset to ExecuteCommandLists + Signal; copy_ms: to fence completion; gpu_ms: timestamps around the copies in the list. Medians of 7 runs after 1 checked warmup (every range compared).",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "cpu": "Intel(R) Core(TM) i5-14500",
+  "python": "3.10.11",
+  "gpu": "name, driver_version, pcie.link.gen.current, pcie.link.width.current, memory.total [MiB]\nNVIDIA GeForce RTX 3090, 621.47, 4, 16, 24576 MiB",
+  "d3d12": {
+    "adapter": "NVIDIA GeForce RTX 3090",
+    "umd_driver_version": "32.0.16.2147",
+    "dedicated_video_memory_mib": "24322",
+    "copy_queue_timestamps": "yes",
+    "cpu_phase_build": "clang-cl 18.1.8  sse4.2",
+    "source": "UPLOAD heap buffer (system RAM); destination=DEFAULT heap buffer (VRAM); state_mb=32"
+  },
+  "cpu_phase_build": "clang-cl 18.1.8  sse4.2",
+  "binary_sha256": "d6c6a611b9c2a334538e0bddbbd2ebac114bc4b61b32998f04a313515c0b1ded",
+  "sources_sha256": {
+    "d3d12copy.cpp": "1da9583bdfff1a7a52757d63b3a9c9d9ac8912c41079b13831aea93b058d7cd2",
+    "cpu_phase.cpp": "1bb8b419bdd733c3dd0890466dd781600ba3a6e6bea2d3be683305e0f1b012ac",
+    "cpu_phase.h": "84518d4e08ac74ebc4b07350e5e59b782337a3ddba05d485d84a7a5fec930584",
+    "hmab_spec.h": "af26e1c1a3396a9474c2f0271caacd45c386f09cbea909bdfbb770dc397be1bf",
+    "hmab_ranges.h": "120d8526d452904805fecc2f87ccf104f5057e0d52902b09854c1e3cdab6f99f",
+    "hmab_pool.h": "12056da6e18b0a28e859e62aa36711937ef202fd4d378df516bc9a0299779425"
+  }
+}

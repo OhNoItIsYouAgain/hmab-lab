@@ -31,7 +31,8 @@ The workload is synthetic, with one machine of each kind. Tracked writes with ex
 **For scattered small updates the cost is set by the number of operations, not the bytes moved.** How large that cost is depends on the API:
 - one `cudaMemcpyAsync` costs ~1.5-2.5 us to issue;
 - one Metal blit ~0.8 us of CPU encoding;
-- one region of a Vulkan `vkCmdCopyBuffer` ~0.03-0.04 us.
+- one region of a Vulkan `vkCmdCopyBuffer` ~0.03-0.04 us;
+- one D3D12 `CopyBufferRegion` ~0.19 us of CPU recording, one range per call (a single diagnostic, not a lab: [findings_0712_1515](docs/work/findings_0712_1515.md)).
 
 On the most scattered workload in this benchmark, CUDA and Metal fell several-fold once two operations were removed.
 
@@ -125,7 +126,7 @@ Each of these was measured on both machines where it applies; the link has the n
   - 64 KiB blocks with 4 KiB sub-bits;
   - ~6,000 checks and ~400 copies per frame;
   - blocks coming back only when the CPU touches them.
-- **The cost of one D3D12 `CopyBufferRegion`.** It decides whether the copy-granularity answer holds for a D3D12 emulator. A Vulkan copy region costs ~0.03-0.04 us in the frame; a CUDA copy call costs ~1.5-2.5 us.
+- **The D3D12 copy-granularity answer, inside the workload.** One `CopyBufferRegion` costs ~0.19 us to record, between Vulkan's ~0.03 us per region and CUDA's ~1.5-2.5 us per call. In an isolated test, one call per 256-byte range lost to whole 64 KiB blocks somewhere between ~6,000 and ~11,000 ranges, and a gather dispatch beat both ([findings_0712_1515](docs/work/findings_0712_1515.md)). A full D3D12 lab is not decided.
 - **Gather on the workloads it was never run on**, mostly where zero-copy is the fastest measured strategy ([decision map, "How well the rule fits"](docs/decision-map.md#how-well-the-rule-fits)).
 - **Real workloads.** Every pattern here is synthetic. A plan to measure games and an emulator, and to replay what is measured as a trace, is in [PLAN_gamemetrics.md](docs/work/PLAN_gamemetrics.md).
 - **Two Vulkan details:**
@@ -159,6 +160,8 @@ Three labs implement one workload contract ([common/hmab_spec.h](common/hmab_spe
 | [metal-lab/](metal-lab/) | Apple Silicon, Metal | macOS, Xcode with the Metal toolchain, Python 3 |
 | [cuda-lab/](cuda-lab/) | NVIDIA GPU, CUDA | Windows (CUDA, Visual Studio Build Tools, CMake, clang-cl) or Linux, Python 3 |
 | [vulkan-lab/](vulkan-lab/) | any Vulkan 1.1 GPU, Vulkan compute | Windows (LunarG Vulkan SDK, Visual Studio Build Tools, CMake, clang-cl), Linux or macOS (MoltenVK, not run yet), Python 3 |
+
+[d3d12-lab/](d3d12-lab/) is not a lab: it holds one D3D12 diagnostic (`make diag LAB=d3d12-lab`) outside the workload contract.
 
 ```sh
 make check                            # every variant ends in the same state
