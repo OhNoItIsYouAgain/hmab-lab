@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Compare vulkan-lab with cuda-lab on the same presets (standard library only).
+"""Compare two PC labs on the same presets (standard library only); default vulkan-lab against cuda-lab.
 
-  python3 tools/compare_labs.py [PRESET ...] [--wait block|spin]     (or: make compare [COMPARE="crossover rounds"] [WAIT=spin])
+  python3 tools/compare_labs.py [PRESET ...] [--wait block|spin] [--lab LAB --against LAB]
+  (or: make compare [COMPARE="crossover rounds"] [WAIT=spin] [COMPARE_LAB=d3d12-lab COMPARE_AGAINST=vulkan-lab])
 
-Both labs run on the PC with the same CPU phase, so a row differs only in the GPU API. For each
+The PC labs (cuda-lab, vulkan-lab, d3d12-lab) share the CPU phase, so a row differs only in the GPU API. For each
 preset this takes the newest batch of each lab (tools/figures.py: newest, repeated runs merged by
 median, excluded files skipped), joins the rows on the workload and the label, and prints:
-  - per workload: the frame time of every label in both labs, vulkan / cuda, the fastest
+  - per workload: the frame time of every label in both labs, lab / against, the fastest
     transfer strategy in each lab (E gpu left out: it moves the CPU work, not the data), the
     ratio of the two fastest, and whether all rows of the workload in both labs end in one checksum;
-  - per label: the range and median of vulkan / cuda.
+  - per label: the range and median of lab / against.
 With no PRESET, every preset that both labs have results for.
 """
 import argparse
@@ -21,15 +22,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from figures import newest, WORKLOAD  # noqa: E402
 
 PRESETS = ["ab", "rounds", "state", "recomp", "dispatches", "crossover", "latency", "blockfill", "tracking",
-           "gpureads", "gather", "inflight", "inflight-wide"]
+           "gpureads", "gather", "inflight", "inflight-wide", "rebar", "rebar-threads"]
+SHORT = {"vulkan-lab": ("vulkan", "vk"), "cuda-lab": ("cuda", "cu"), "d3d12-lab": ("d3d12", "dx")}
 
 
-def compare(preset, wait):
-    vk_label, vk = newest("vulkan-lab", preset, wait)
-    cu_label, cu = newest("cuda-lab", preset, wait)
+def compare(preset, wait, first="vulkan-lab", second="cuda-lab"):
+    # vk / cu name the two sides (first / second) after the original pair.
+    vk_label, vk = newest(first, preset, wait)
+    cu_label, cu = newest(second, preset, wait)
     if not vk or not cu:
         return False
-    print(f"## {preset}, wait {wait}\n\nvulkan-lab: {vk_label}\ncuda-lab:   {cu_label}\n")
+    (n1, a1), (n2, a2) = SHORT[first], SHORT[second]
+    width = max(len(first), len(second)) + 1
+    print(f"## {preset}, wait {wait}\n\n{first + ':':{width}} {vk_label}\n{second + ':':{width}} {cu_label}\n")
     # Only columns both files have: older cuda-lab files lack the columns added later (inflight, ...).
     cols = [k for k in WORKLOAD if k in vk[0] and k in cu[0]]
 
@@ -43,7 +48,7 @@ def compare(preset, wait):
     labels = list(dict.fromkeys(r["label"] for r in vk))
     ratios = {lab: [] for lab in labels}
     varying = [k for k in cols if len({r[k] for r in vk}) > 1]
-    print(" | ".join(varying + [f"{lab} vk / cu" for lab in labels] + ["best vk", "best cu", "best vk / best cu", "one checksum"]))
+    print(" | ".join(varying + [f"{lab} {a1} / {a2}" for lab in labels] + [f"best {a1}", f"best {a2}", f"best {a1} / best {a2}", "one checksum"]))
     agree = same_best = n = 0
     best_ratios = []
     for w, rows in workloads.items():
@@ -77,11 +82,11 @@ def compare(preset, wait):
         print(" | ".join([dict(zip(cols, w))[k] for k in varying] + cells + [bvk, bcu, bratio, "yes" if len(sums) == 1 else "NO"]))
     print(f"\none checksum in {agree} of {n} workloads; same fastest strategy in {same_best} of {n}")
     if best_ratios:
-        print(f"  {'best of each lab':18} vulkan / cuda {min(best_ratios):.2f}-{max(best_ratios):.2f}, "
+        print(f"  {'best of each lab':18} {n1} / {n2} {min(best_ratios):.2f}-{max(best_ratios):.2f}, "
               f"median {statistics.median(best_ratios):.2f} ({len(best_ratios)} workloads)")
     for lab, v in ratios.items():
         if v:
-            print(f"  {lab:18} vulkan / cuda {min(v):.2f}-{max(v):.2f}, median {statistics.median(v):.2f} ({len(v)} rows)")
+            print(f"  {lab:18} {n1} / {n2} {min(v):.2f}-{max(v):.2f}, median {statistics.median(v):.2f} ({len(v)} rows)")
     print()
     return True
 
@@ -90,7 +95,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("presets", nargs="*", choices=PRESETS + [[]], metavar="PRESET")
     parser.add_argument("--wait", choices=["block", "spin"], default="block")
+    parser.add_argument("--lab", choices=list(SHORT), default="vulkan-lab")
+    parser.add_argument("--against", choices=list(SHORT), default="cuda-lab")
     args = parser.parse_args()
-    found = [p for p in (args.presets or PRESETS) if compare(p, args.wait)]
+    if args.lab == args.against:
+        parser.error("--lab and --against must differ")
+    found = [p for p in (args.presets or PRESETS) if compare(p, args.wait, args.lab, args.against)]
     if not found:
         sys.exit("no preset with results in both labs")

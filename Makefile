@@ -8,8 +8,10 @@ FRAMES ?= 60
 WARMUP ?= 10
 # One named workload, each lab on its own memory path. See docs/hmab-protocol.md.
 USECASE ?= scattered
-# make compare: presets to compare vulkan-lab with cuda-lab on (empty: all with results in both)
+# make compare: presets to compare two PC labs on (empty: all with results in both); default vulkan-lab against cuda-lab
 COMPARE ?=
+COMPARE_LAB ?= vulkan-lab
+COMPARE_AGAINST ?= cuda-lab
 # cuda-lab on Windows: clang = hmab.exe (main), msvc = hmab-msvc.exe (reference CPU phase)
 CPU_BUILD ?= clang
 SECRET_PATTERNS := tools/secret-patterns.txt
@@ -59,6 +61,6 @@ tally:
 decide:
 	$(PY) tools/decide.py
 
-# vulkan-lab against cuda-lab on the same presets: same CPU phase, so rows differ only in the GPU API.
+# Two PC labs on the same presets (default vulkan-lab against cuda-lab): same CPU phase, so rows differ only in the GPU API.
 compare:
-	$(PY) tools/compare_labs.py $(COMPARE) --wait $(WAIT)
+	$(PY) tools/compare_labs.py $(COMPARE) --wait $(WAIT) --lab $(COMPARE_LAB) --against $(COMPARE_AGAINST)
