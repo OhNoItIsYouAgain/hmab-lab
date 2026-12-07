@@ -17,7 +17,7 @@ WARMUP   ?= 10
 WAIT     ?= block
 # Named workload: scattered (UMA path on this machine). See ../docs/hmab-protocol.md.
 USECASE  ?= scattered
-# diag step: all | cpu | phase | shared
+# diag step: all | cpu | phase | shared | cache
 STEP     ?= all
 CPU_BENCH := $(BUILD)/diag/cpu_bench
 CPU_BENCH_SRC := ../cuda-lab/diag/cpu_bench.cpp
@@ -56,8 +56,8 @@ usecase: all
 sweep-all: all
 	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT) || exit 1; done
 
-# Diagnosis: make diag [STEP=cpu|phase|shared]; cpu/phase: steps 0a/0b (CPU phase), shared: shared
-# against private GPU reads (diag/shared_read.mm, findings_0412_0845 Q1)
+# Diagnosis: make diag [STEP=cpu|phase|shared|cache]; cpu/phase: steps 0a/0b (CPU phase), shared: shared
+# against private GPU reads (diag/shared_read.mm, findings_0412_0845 Q1), cache: CPU cache residence (findings_0712_2010)
 diag: all $(CPU_BENCH) $(CPU_PHASE) $(SHARED_READ)
 	$(PY) scripts/diag.py $(STEP)
 

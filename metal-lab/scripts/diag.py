@@ -9,7 +9,10 @@
   diag.py shared shared against private GPU reads (diag/shared_read.mm): allocation x CPU
                  writes x access pattern x size, one variable per row
                  -> results/diag-shared-<stamp>.csv + .json
-  diag.py all    cpu + phase + shared
+  diag.py cache  findings_0712_1930's hypothesis (the read cost is lines the CPU wrote, held in
+                 its caches): shared buffer x 9 CPU-touch modes x 7 sizes, sequential reads, the
+                 grid 3 times; prints a first verdict -> results/diag-cache-<stamp>.csv + .json
+  diag.py all    cpu + phase + shared + cache
 
 The binary is built by `make diag` (build/diag/cpu_bench). The workloads are the
 CPU_WORKLOADS of cuda-lab/scripts/diag.py, so rows join with the PC diag-cpu rows on
@@ -163,7 +166,84 @@ def shared():
                           "the CPU's XOR of the data.", pw)
 
 
-STEPS = {"cpu": cpu, "phase": phase, "shared": shared}
+# Step `cache`: tests findings_0712_1930, verdict 5, and what follows from either answer
+# (docs/work/findings_0712_2010.md has the decision tree).
+CACHE_TOUCHES = ["none", "once", "evict", "flush", "gpu-over", "read", "page-touch", "frame", "frame-e"]
+CACHE_SIZES_MB = [1, 2, 4, 8, 16, 32, 64]
+CACHE_REPEATS = 3
+SMALL_MB = [1, 2, 4]   # where findings_0712_1930 saw the cost of `once`
+
+
+def cache():
+    if not SHARED_EXE.is_file():
+        sys.exit(f"{SHARED_EXE} missing; run `make diag`")
+    pw = power()
+    print(f"  power: {pw}", flush=True)
+    rows = []
+    for rep_i in range(1, CACHE_REPEATS + 1):
+        for size in CACHE_SIZES_MB:
+            ref = None
+            for alloc, touch in [("private", "none")] + [("shared", t) for t in CACHE_TOUCHES]:
+                cmd = [SHARED_EXE, "--header", "--alloc", alloc, "--touch", touch, "--pattern", "seq",
+                       "--size-mb", size, "--passes", SHARED_PASSES, "--frames", FRAMES, "--warmup", WARMUP]
+                row = next(csv.DictReader(io.StringIO(run(cmd))))
+                pass_ms = float(row["pass_ms_med"])
+                if alloc == "private":
+                    ref = pass_ms
+                row = {"run": rep_i, "power": power_label(pw), **row, "vs_private": f"{pass_ms / ref:.3f}"}
+                rows.append(row)
+                print(f"  run {rep_i} {size:3} MB {alloc:8} {touch:10} pass {pass_ms:7.4f} ms  x{row['vs_private']} of private"
+                      f"  setup {float(row['setup_ms']):7.2f} ms  prep {float(row['prep_ms_med']):7.3f} ms", flush=True)
+            xors = {r["xor"] for r in rows if int(r["size_mb"]) == size}
+            if len(xors) != 1:
+                sys.exit(f"{size} MB: rows disagree on the data read: {xors}")
+    write("cache", rows, "diag/shared_read.mm, sequential reads; the grid run 3 times (column run). vs_private = pass_ms "
+                         "over private's at the same size in the same run. touch modes: see the header of "
+                         "shared_read.mm; setup_ms = one-off CPU work after the first fill, prep_ms_med = CPU work "
+                         "before each command buffer. Decision tree: docs/work/findings_0712_2010.md.", pw)
+    cache_verdict(rows)
+
+
+def cache_verdict(rows):
+    """Medians over the runs, then the first reading of docs/work/findings_0712_2010.md (thresholds there)."""
+    def med(vals):
+        vals = sorted(vals)
+        return vals[len(vals) // 2]
+    r = {}
+    for row in rows:
+        if row["alloc"] == "shared":
+            r.setdefault((row["touch"], int(row["size_mb"])), []).append(float(row["vs_private"]))
+    m = {k: med(v) for k, v in r.items()}
+    print("\n  vs_private, median of the runs (seq):")
+    print("  " + "touch".ljust(11) + "".join(f"{s:>7} MB" for s in CACHE_SIZES_MB))
+    for t in CACHE_TOUCHES:
+        print("  " + t.ljust(11) + "".join(f"{m[(t, s)]:10.2f}" for s in CACHE_SIZES_MB))
+    small = {t: med([m[(t, s)] for s in SMALL_MB]) for t in CACHE_TOUCHES}
+    base = small["once"] - 1
+
+    def share(t):  # how much of once's excess cost is left with mode t, 0 = none, 1 = all
+        return (small[t] - 1) / base
+
+    print(f"\n  1-4 MB medians: " + ", ".join(f"{t} {small[t]:.2f}" for t in CACHE_TOUCHES))
+    if base < 0.05:
+        print("  verdict: `once` costs < 5 % at 1-4 MB: the effect did not reproduce; case C of the decision tree")
+        return
+    e = share("evict")
+    case = "A (cache residence confirmed)" if e <= 0.3 else "B (not cache residence)" if e >= 0.7 else "C (partial)"
+    print(f"  evict keeps {e:.0%} of once's excess: case {case}")
+    for t in ("flush", "gpu-over", "read", "page-touch"):
+        print(f"  {t:10} keeps {share(t):.0%} of once's excess")
+    cost = {}
+    for row in rows:
+        if row["touch"] == "flush":
+            cost.setdefault(int(row["size_mb"]), []).append((float(row["setup_ms"]), float(row["copy_ms"])))
+    print("  flush setup_ms (CPU) / copy_ms (GPU blit) by size: "
+          + ", ".join(f"{s} MB {med([a for a, _ in cost[s]]):.3f}/{med([b for _, b in cost[s]]):.3f}" for s in CACHE_SIZES_MB))
+    print("  frame / frame-e by size: " + ", ".join(f"{s} MB {m[('frame', s)]:.2f}/{m[('frame-e', s)]:.2f}" for s in CACHE_SIZES_MB))
+    print("  Read the rows against docs/work/findings_0712_2010.md before writing the note.")
+
+
+STEPS = {"cpu": cpu, "phase": phase, "shared": shared, "cache": cache}
 
 if __name__ == "__main__":
     step = sys.argv[1] if len(sys.argv) > 1 else "all"
