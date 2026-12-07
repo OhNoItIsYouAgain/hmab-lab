@@ -1,0 +1,33 @@
+{
+  "created_at": "2026-12-07T19:25:11+0100",
+  "preset": "diag-shared",
+  "frames": 30,
+  "warmup": 5,
+  "note": "diag/shared_read.mm: GPU read passes over one buffer; pass_ms = (time of 1 + passes read passes - time of 1) / passes, per frame, median (GPU timestamps); vs_private = pass_ms over private's at the same size and pattern. alloc: private | shared (newBufferWithLength) | heap (shared MTLHeap) | nocopy (newBufferWithBytesNoCopy on mmap); touch: none (GPU-filled) | once | frame (CPU rewrites the buffer before each command buffer); pattern: seq | line (one 128 B line per thread, same 16 KiB page) | page (one 16 KiB page per thread). Every pass checked against the CPU's XOR of the data.",
+  "power": {
+    "source": "AC Power",
+    "charge": "100%",
+    "lowpowermode": "0"
+  },
+  "platform": "macOS 26.7.3 (25G342)",
+  "chip": "Apple M1",
+  "cores": "4 performance + 4 efficiency",
+  "xcode": "Xcode 27.2 Build version 27B52",
+  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+  "metal_compiler": "Apple metal version 32023.922 (metalfe-32023.922.4)",
+  "python": "3.15.0",
+  "binaries_sha256": {
+    "cpu_bench": "28fc2c6a0899b9894781ce32c32a27ac86082ce46c2aacfed0118a9fbd6f7e47",
+    "cpu_phase": "e9b4a016a4323a157c1262a1fcb9e2e5701b569d48bb32be6f4717a2de0be9ac",
+    "shared_read": "387a8764b83f67fc9f9726e0a802dcace17e886152ad081fc160a5489f111d81",
+    "hmab": "375f3d9026e7e63a896f5103253628b0c5eff80112e4b6f74e90c933899fd396",
+    "hmab.metallib": "b7fdab3c9712f4ae74ed432642902c354050aa8be3a4f60cd1d49b2ae8201c1d"
+  },
+  "sources_sha256": {
+    "cpu_bench.cpp": "8a186af3d48a257b25bcd264b4d89e482b1548c017c9ab45efe7f7613633a746",
+    "cpu_phase.mm": "e2d260b98ae1351d1b263077ca0e637e8fc067057930688381f6d5444d153b20",
+    "shared_read.mm": "4ded152e3c91391475a65f8139d50f1733c737bece35f7091f7582d05acd5fbd",
+    "main.mm": "e8880d7b1fc85ba471af9336dad5f0fc5af24bc5cd1bbe99693f23be2fc84c8b",
+    "hmab_spec.h": "af26e1c1a3396a9474c2f0271caacd45c386f09cbea909bdfbb770dc397be1bf"
+  }
+}

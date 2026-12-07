@@ -75,7 +75,7 @@ Limits:
 Data the CPU rewrites every frame, read by the GPU N times per frame:
 
 - **On the PC with CUDA, copy it to VRAM** whenever the GPU reads it more than once or it is larger than ~1-4 MB. Reading it over PCIe ("zero-copy") costs a full bus pass per read, 23-25 GB/s against 630-770 GB/s from VRAM, and loses from the first read at 4 MB and up (1.19-1.27x). It only ties at 1 MB read once.
-- **On the M1 the gap is small but real**: the GPU reads CPU-written shared memory 1.1-1.9x slower than a private copy, so copying pays off after about 4-8 reads per frame. Unified memory removes the copy, not the cost of reading memory the CPU just wrote.
+- **On the M1 the gap is small but real**: the GPU reads CPU-written shared memory 1.1-1.9x slower than a private copy, so copying pays off after about 4-8 reads per frame. Unified memory removes the copy, not the cost of reading memory the CPU just wrote. That cost belongs to the recent writes, not to shared memory: data the GPU produced, or that the CPU wrote long ago, reads from a shared buffer at private speed, and neither page mappings nor the allocation API matter ([findings_0712_1930](work/findings_0712_1930.md)).
 
 - **In Vulkan on the PC, copy it in every case measured.** On driver 621.47 Vulkan has no host memory that is fast for both sides: shader stores into CPU-cached host memory ran ~40x slower, and on the uncached type the GPU took 2.5-3.0x CUDA's time. A copy won all 18 `blockfill` workloads in Vulkan, where CUDA's zero-copy won 14 ([findings_0412_2105](work/findings_0412_2105.md), [findings_0412_2135](work/findings_0412_2135.md)).
 
