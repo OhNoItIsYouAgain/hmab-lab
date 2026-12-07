@@ -1,15 +1,31 @@
-# d3d12-lab is one diagnostic, not an HMAB lab (README.md): no workload contract, no
-# presets, no sweeps. The common target names exist so that the root Makefile's LAB=
-# forwarding fails with a clear message instead of a missing rule.
+ARGS ?=
+PRESET ?= crossover
+FRAMES ?= 60
+WARMUP ?= 10
+# CPU wait for the GPU in sweeps: block | spin
+WAIT ?= block
+# make diag: d3d12copy (the CopyBufferRegion cost grid) | info
 STEP ?= d3d12copy
+PRESETS := ab rounds state recomp dispatches crossover latency blockfill tracking gpureads gather rebar rebar-threads inflight inflight-wide
 
-.PHONY: all run check sweep sweep-all diag profile help clean
+.PHONY: all run check sweep sweep-all diag profile help clean usecase
 
 ifeq ($(OS),Windows_NT)
+# build.ps1 loads the MSVC x64 environment (vcvars) and drives CMake/NMake with clang-cl.
 PS := powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
 
 all:
 	$(PS) -Action all
+# make run ARGS="--variant rebar --dirty 0.05"
+run: all
+	build/hmab.exe $(ARGS)
+check:
+	$(PS) -Action check
+# make sweep PRESET=crossover [WAIT=spin] [FRAMES=60 WARMUP=10]
+sweep:
+	$(PS) -Action sweep -Preset $(PRESET) -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT)
+sweep-all:
+	$(PS) -Action sweep-all -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT)
 # make diag LAB=d3d12-lab [STEP=d3d12copy|info]
 diag:
 	$(PS) -Action diag -Step $(STEP)
@@ -18,9 +34,11 @@ help:
 clean:
 	$(PS) -Action clean
 else
-all diag help clean:
+all run check sweep sweep-all diag help clean:
 	@echo "d3d12-lab is Windows-only (D3D12)"; exit 1
 endif
 
-run check sweep sweep-all profile usecase:
-	@echo "d3d12-lab is a single diagnostic, not a lab: only make diag LAB=d3d12-lab (README.md)"; exit 1
+profile:
+	@echo "d3d12-lab has no profile target yet"; exit 1
+usecase:
+	@echo "d3d12-lab has no usecase target (metal-lab and cuda-lab only)"; exit 1

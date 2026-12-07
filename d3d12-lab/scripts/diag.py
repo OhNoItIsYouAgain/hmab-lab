@@ -1,4 +1,4 @@
-"""d3d12-lab diagnostics (one test, README.md).
+"""d3d12-lab diagnostics (README.md): the CopyBufferRegion cost test of findings_0712_1515.
 
   diag.py info       adapter, driver, queue features              -> stdout
   diag.py d3d12copy  cost of one CopyBufferRegion against a gather dispatch
