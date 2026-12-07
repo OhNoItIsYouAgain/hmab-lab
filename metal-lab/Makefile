@@ -17,11 +17,12 @@ WARMUP   ?= 10
 WAIT     ?= block
 # Named workload: scattered (UMA path on this machine). See ../docs/hmab-protocol.md.
 USECASE  ?= scattered
-# diag step: all | cpu | phase
+# diag step: all | cpu | phase | shared
 STEP     ?= all
 CPU_BENCH := $(BUILD)/diag/cpu_bench
 CPU_BENCH_SRC := ../cuda-lab/diag/cpu_bench.cpp
 CPU_PHASE := $(BUILD)/diag/cpu_phase
+SHARED_READ := $(BUILD)/diag/shared_read
 
 .PHONY: all run check sweep sweep-all diag profile help clean usecase
 
@@ -55,8 +56,9 @@ usecase: all
 sweep-all: all
 	@for p in $(PRESETS); do $(PY) scripts/hmab.py sweep $$p --frames $(FRAMES) --warmup $(WARMUP) --wait $(WAIT) || exit 1; done
 
-# Step 0a/0b diagnosis of the CPU phase: make diag [STEP=cpu|phase]
-diag: all $(CPU_BENCH) $(CPU_PHASE)
+# Diagnosis: make diag [STEP=cpu|phase|shared]; cpu/phase: steps 0a/0b (CPU phase), shared: shared
+# against private GPU reads (diag/shared_read.mm, findings_0412_0845 Q1)
+diag: all $(CPU_BENCH) $(CPU_PHASE) $(SHARED_READ)
 	$(PY) scripts/diag.py $(STEP)
 
 $(CPU_BENCH): $(CPU_BENCH_SRC) $(COMMON)/hmab_spec.h
@@ -66,6 +68,10 @@ $(CPU_BENCH): $(CPU_BENCH_SRC) $(COMMON)/hmab_spec.h
 $(CPU_PHASE): diag/cpu_phase.mm $(COMMON)/hmab_spec.h
 	mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) diag/cpu_phase.mm -o $@ $(LDFLAGS)
+
+$(SHARED_READ): diag/shared_read.mm
+	mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) diag/shared_read.mm -o $@ $(LDFLAGS)
 
 # One run recorded by Instruments (Metal System Trace): make profile ARGS="--variant dual --upload gather --download readback"
 profile: all

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Step 0a diagnosis for metal-lab (standard library only).
+"""Diagnosis for metal-lab (standard library only).
 
   diag.py cpu    CPU phase alone: Apple clang build of ../cuda-lab/diag/cpu_bench.cpp,
                  --impl ref|hoisted, default QoS vs background QoS (E-cores only)
                  -> results/diag-cpu-<stamp>.csv + .json
   diag.py phase  step 0b: the same CPU code around idle gaps, shared buffers and GPU work
                  (diag/cpu_phase.mm, one variable per mode) -> results/diag-phase-<stamp>.csv + .json
-  diag.py all    cpu + phase
+  diag.py shared shared against private GPU reads (diag/shared_read.mm): allocation x CPU
+                 writes x access pattern x size, one variable per row
+                 -> results/diag-shared-<stamp>.csv + .json
+  diag.py all    cpu + phase + shared
 
 The binary is built by `make diag` (build/diag/cpu_bench). The workloads are the
 CPU_WORKLOADS of cuda-lab/scripts/diag.py, so rows join with the PC diag-cpu rows on
@@ -27,10 +30,11 @@ REPO = meta.REPO
 RESULTS = ROOT / "results"
 EXE = ROOT / "build" / "diag" / "cpu_bench"
 PHASE_EXE = ROOT / "build" / "diag" / "cpu_phase"
+SHARED_EXE = ROOT / "build" / "diag" / "shared_read"
 HMAB = ROOT / "build" / "hmab"
 METALLIB = ROOT / "build" / "hmab.metallib"
 SOURCES = [REPO / "cuda-lab" / "diag" / "cpu_bench.cpp", ROOT / "diag" / "cpu_phase.mm",
-           ROOT / "src" / "main.mm", REPO / "common" / "hmab_spec.h"]
+           ROOT / "diag" / "shared_read.mm", ROOT / "src" / "main.mm", REPO / "common" / "hmab_spec.h"]
 FRAMES, WARMUP = 30, 5
 
 # Identical to CPU_WORKLOADS in cuda-lab/scripts/diag.py (and the PC checksums they must give).
@@ -51,7 +55,7 @@ def write(kind, rows, note, pw):
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
-    meta.write(path, f"diag-{kind}", pw, [EXE, PHASE_EXE, HMAB, METALLIB], SOURCES, frames=FRAMES, warmup=WARMUP, note=note)
+    meta.write(path, f"diag-{kind}", pw, [EXE, PHASE_EXE, SHARED_EXE, HMAB, METALLIB], SOURCES, frames=FRAMES, warmup=WARMUP, note=note)
     print(f"written {path.relative_to(ROOT)}")
 
 
@@ -118,11 +122,53 @@ def phase():
                          "modes in the hmab --variant uma checksum (checked).", pw)
 
 
+# Step `shared`: why the GPU reads a shared buffer slower than a private one (findings_0412_0845, Q1).
+# (alloc, touch) pairs; private is the reference of every (size, pattern).
+SHARED_CONFIGS = [("private", "none"), ("shared", "none"), ("shared", "once"), ("shared", "frame"),
+                  ("heap", "none"), ("heap", "frame"), ("nocopy", "none"), ("nocopy", "frame")]
+SHARED_PATTERNS = ["seq", "line", "page"]
+SHARED_SIZES_MB = [1, 4, 16, 64]
+SHARED_PASSES = 16
+
+
+def shared():
+    if not SHARED_EXE.is_file():
+        sys.exit(f"{SHARED_EXE} missing; run `make diag`")
+    pw = power()
+    print(f"  power: {pw}", flush=True)
+    rows = []
+    for size in SHARED_SIZES_MB:
+        for pattern in SHARED_PATTERNS:
+            ref = None
+            for alloc, touch in SHARED_CONFIGS:
+                cmd = [SHARED_EXE, "--header", "--alloc", alloc, "--touch", touch, "--pattern", pattern,
+                       "--size-mb", size, "--passes", SHARED_PASSES, "--frames", FRAMES, "--warmup", WARMUP]
+                row = next(csv.DictReader(io.StringIO(run(cmd))))
+                pass_ms = float(row["pass_ms_med"])
+                if alloc == "private":
+                    ref = pass_ms
+                row = {"power": power_label(pw), **row, "vs_private": f"{pass_ms / ref:.3f}" if ref else ""}
+                rows.append(row)
+                print(f"  {size:3} MB {pattern:5} {alloc:8} {touch:6} pass {pass_ms:7.4f} ms ({row['pass_gbps']:>6} GB/s)"
+                      f"  x{row['vs_private']:>6} of private  first {float(row['first_ms_med']):7.4f} ms", flush=True)
+        xors = {r["xor"] for r in rows if int(r["size_mb"]) == size}
+        if len(xors) != 1:
+            sys.exit(f"{size} MB: rows disagree on the data read: {xors}")
+    write("shared", rows, "diag/shared_read.mm: GPU read passes over one buffer; pass_ms = (time of 1 + passes read "
+                          "passes - time of 1) / passes, per frame, median (GPU timestamps); vs_private = pass_ms over "
+                          "private's at the same size and pattern. alloc: private | shared (newBufferWithLength) | heap "
+                          "(shared MTLHeap) | nocopy (newBufferWithBytesNoCopy on mmap); touch: none (GPU-filled) | once | "
+                          "frame (CPU rewrites the buffer before each command buffer); pattern: seq | line (one 128 B line "
+                          "per thread, same 16 KiB page) | page (one 16 KiB page per thread). Every pass checked against "
+                          "the CPU's XOR of the data.", pw)
+
+
+STEPS = {"cpu": cpu, "phase": phase, "shared": shared}
+
 if __name__ == "__main__":
     step = sys.argv[1] if len(sys.argv) > 1 else "all"
-    if step not in ("cpu", "phase", "all"):
-        sys.exit(f"unknown step '{step}' (metal-lab has: cpu, phase, all)")
-    if step in ("cpu", "all"):
-        cpu()
-    if step in ("phase", "all"):
-        phase()
+    if step != "all" and step not in STEPS:
+        sys.exit(f"unknown step '{step}' (metal-lab has: {', '.join(STEPS)}, all)")
+    for name, fn in STEPS.items():
+        if step in (name, "all"):
+            fn()
