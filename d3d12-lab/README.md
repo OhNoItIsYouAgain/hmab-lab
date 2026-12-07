@@ -4,6 +4,7 @@ HMAB on D3D12 compute, Windows only. The workload contract, variants and CSV for
 - It is vulkan-lab ported to D3D12: the same variants, kernels, presets and checks.
 - It runs on the same PC with the same CPU phase, so rows differ from vulkan-lab's and cuda-lab's only in the GPU API.
 - D3D12 is the API of a Windows port of an Xbox title. It copies one range per `CopyBufferRegion`, which costs ~0.19 us of CPU to record ([findings_0712_1515](../docs/work/findings_0712_1515.md)).
+- Results: [findings_0712_1900](../docs/work/findings_0712_1900.md) (phase 2, against vulkan-lab and cuda-lab).
 
 ## Variants
 
@@ -52,5 +53,15 @@ vulkan-lab's presets, without the `mprotect` rows (`ab`, `recomp`, `tracking`), 
 | `direct-spans` | the same on a DIRECT queue |
 | `copyq-blocks` | one `CopyBufferRegion` per run of dirty 64 KiB blocks |
 | `gather-spans` | one compute dispatch that copies every range |
+| `copyq-regions` | every range in one `ID3D12GraphicsCommandList12::CopyBufferRegions` call, on a COPY queue (Agility SDK build only) |
+| `direct-regions` | the same on a DIRECT queue |
 
 It writes `results/diag-d3d12copy-<stamp>.csv` and `.json`; `STEP=info` prints the adapter, driver and queue features.
+
+**CopyBufferRegions** needs the D3D12 Agility SDK 1.620 or newer: the NuGet package `Microsoft.Direct3D.D3D12`, unpacked outside the repository (check its signatures: owner Microsoft, author and repository signatures, Authenticode-signed DLLs). Point `HMAB_AGILITY_SDK` at the folder that holds `build/native`:
+
+```sh
+HMAB_AGILITY_SDK=<unpacked package folder> make diag LAB=d3d12-lab
+```
+
+The build puts the SDK's headers first for `d3d12copy` and copies `D3D12Core.dll` and `d3d12SDKLayers.dll` into `build/D3D12`; never commit them (Microsoft's license). The regions rows run only when the driver reports `D3D12_FEATURE_ASYNC_COMMANDS` Impl NATIVE; `info` prints it (`async_commands`), and the result's JSON keeps it. Without `HMAB_AGILITY_SDK` the diagnostic builds and runs as before, without those rows. `HMAB_D3D12_DEBUG=1` turns on the debug layer for the diagnostic too.

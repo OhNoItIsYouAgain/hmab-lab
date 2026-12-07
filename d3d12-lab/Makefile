@@ -26,9 +26,9 @@ sweep:
 	$(PS) -Action sweep -Preset $(PRESET) -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT)
 sweep-all:
 	$(PS) -Action sweep-all -Frames $(FRAMES) -Warmup $(WARMUP) -Wait $(WAIT)
-# make diag LAB=d3d12-lab [STEP=d3d12copy|info]
+# make diag LAB=d3d12-lab [STEP=d3d12copy|info]; the root Makefile's default STEP=all means d3d12copy
 diag:
-	$(PS) -Action diag -Step $(STEP)
+	$(PS) -Action diag -Step $(if $(filter all,$(STEP)),d3d12copy,$(STEP))
 help:
 	$(PS) -Action help
 clean:

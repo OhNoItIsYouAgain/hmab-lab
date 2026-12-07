@@ -32,7 +32,10 @@ NOTE = ('d3d12copy: cost of one ID3D12GraphicsCommandList::CopyBufferRegion. Ran
         'COPY queue; direct-spans: the same on a DIRECT queue; gather-spans: one compute dispatch, 4 KiB items, one '
         '64-thread group per item, item list written into an UPLOAD buffer during the recording. record_ms: recording '
         'only; issue_ms: allocator reset to ExecuteCommandLists + Signal; copy_ms: to fence completion; gpu_ms: '
-        'timestamps around the copies in the list. Medians of 7 runs after 1 checked warmup (every range compared).')
+        'timestamps around the copies in the list. Medians of 7 runs after 1 checked warmup (every range compared). '
+        'copyq-regions / direct-regions: every range in one ID3D12GraphicsCommandList12::CopyBufferRegions call '
+        '(Agility SDK, build with HMAB_AGILITY_SDK), the region arrays filled inside record_ms; run only when '
+        'd3d12.async_commands is NATIVE.')
 
 
 def command(args):

@@ -48,6 +48,28 @@ add_executable(d3d12copy diag/d3d12copy.cpp ${HMAB_CUDA_SRC}/cpu_phase.cpp)
 target_include_directories(d3d12copy PRIVATE ${HMAB_COMMON} ${HMAB_CUDA_SRC})
 target_link_libraries(d3d12copy PRIVATE d3d12 dxgi d3dcompiler)
 
+# Optional: the D3D12 Agility SDK for d3d12copy's CopyBufferRegions paths. HMAB_AGILITY_SDK names the
+# unpacked NuGet package Microsoft.Direct3D.D3D12 (1.620 or newer; the folder holding build/native),
+# kept outside the repository: its headers come before the Windows SDK's, and its D3D12Core.dll and
+# d3d12SDKLayers.dll are copied into build/D3D12 beside the executable. Never commit them
+# (Microsoft's license). Read from the environment on every configure; hmab.exe does not use it.
+set(HMAB_AGILITY_SDK "$ENV{HMAB_AGILITY_SDK}")
+if(HMAB_AGILITY_SDK)
+    set(_agility_inc ${HMAB_AGILITY_SDK}/build/native/include)
+    set(_agility_bin ${HMAB_AGILITY_SDK}/build/native/bin/x64)
+    if(NOT EXISTS ${_agility_inc}/d3d12.h OR NOT EXISTS ${_agility_bin}/D3D12Core.dll)
+        message(FATAL_ERROR "HMAB_AGILITY_SDK=${HMAB_AGILITY_SDK}: no build/native/include/d3d12.h or bin/x64/D3D12Core.dll")
+    endif()
+    message(STATUS "d3d12copy: Agility SDK from ${HMAB_AGILITY_SDK}")
+    target_include_directories(d3d12copy BEFORE PRIVATE ${_agility_inc})
+    target_compile_definitions(d3d12copy PRIVATE HMAB_AGILITY=1)
+    add_custom_command(TARGET d3d12copy POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:d3d12copy>/D3D12
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_agility_bin}/D3D12Core.dll ${_agility_bin}/d3d12SDKLayers.dll
+                $<TARGET_FILE_DIR:d3d12copy>/D3D12
+        VERBATIM)
+endif()
+
 # clang-cl: the flags of cuda-lab's hmab.exe CPU phase (cpu-flags.txt, lines clang-cl and clang-cl-isa).
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${HMAB_FLAGS_FILE})
 file(STRINGS ${HMAB_FLAGS_FILE} _lines REGEX "^[a-z-]+:")

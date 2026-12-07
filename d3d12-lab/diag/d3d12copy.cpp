@@ -22,6 +22,14 @@
 //                  most 4 KiB (as cuda-gather-spans), one 64-thread group per item reads the
 //                  upload heap over PCIe (16-byte loads) and writes VRAM; the item list is
 //                  written by the CPU into an upload buffer as part of the issue
+//   copyq-regions  every merged range in one ID3D12GraphicsCommandList12::CopyBufferRegions call
+//                  (Agility SDK 1.620+), COPY queue; the five region arrays are filled inside the
+//                  recording time
+//   direct-regions the same on a DIRECT queue
+// The regions paths exist only in a build with the Agility SDK (HMAB_AGILITY_SDK, CMakeLists.txt)
+// and run only when the driver reports D3D12_FEATURE_ASYNC_COMMANDS Impl NATIVE; `info` prints the
+// Impl, and the result's JSON keeps it. The FALLBACK form (a loop of CopyBufferRegion calls inside
+// the runtime, opt-in per device) is not run: it measures the old path again.
 // Columns:
 //   record_ms  the CPU recording the copies or the dispatch (and the item list) only
 //   issue_ms   from the allocator reset to ExecuteCommandLists + Signal returning, CPU
@@ -30,6 +38,9 @@
 //   per_*_us   the column divided by the number of commands (copies, or items for gather)
 // Medians of 7 runs after 1 warmup. The warmup of every row is checked: the destination is
 // zeroed, the path runs, the destination is read back and every range must equal the source.
+//
+// HMAB_D3D12_DEBUG=1 turns on the D3D12 debug layer; any error or corruption message it stores
+// fails the run with exit 3, as in hmab.exe.
 //
 // Usage: d3d12copy info | grid [--header]
 #include <algorithm>
@@ -50,6 +61,13 @@
 #include "cpu_phase.h"
 #include "hmab_pool.h"
 #include "hmab_ranges.h"
+
+#if HMAB_AGILITY
+// The Agility SDK runtime: D3D12Core.dll from the D3D12 folder beside the executable (CMake copies
+// it there from HMAB_AGILITY_SDK; it is never committed).
+extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = D3D12_SDK_VERSION; }
+extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
+#endif
 
 using Clock = std::chrono::steady_clock;
 static double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -98,9 +116,27 @@ struct Dx {
     DXGI_ADAPTER_DESC1 desc{};
     LARGE_INTEGER umd{};
     bool copy_timestamps = false;
+    bool debug = false;
+    int async_impl = -1;  // D3D12_FEATURE_ASYNC_COMMANDS Impl; -1: built without the Agility SDK
 };
 
+static const char* async_name(int impl) {
+    switch (impl) {
+    case 0: return "NOT_SUPPORTED";
+    case 1: return "FALLBACK";
+    case 2: return "NATIVE";
+    default: return "not built (no Agility SDK)";
+    }
+}
+
 static void open_device(Dx& dx) {
+    const char* dbg = getenv("HMAB_D3D12_DEBUG");
+    if (dbg && !strcmp(dbg, "1")) {
+        Com<ID3D12Debug> d;
+        HR(D3D12GetDebugInterface(IID_PPV_ARGS(d.put())));
+        d->EnableDebugLayer();
+        dx.debug = true;
+    }
     HR(CreateDXGIFactory2(0, IID_PPV_ARGS(dx.factory.put())));
     // The first hardware adapter that makes a D3D12 device (this machine: the one NVIDIA GPU).
     for (UINT i = 0;; ++i) {
@@ -120,6 +156,55 @@ static void open_device(Dx& dx) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS3 o3{};
     if (SUCCEEDED(dx.dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &o3, sizeof o3)))
         dx.copy_timestamps = o3.CopyQueueTimestampQueriesSupported;
+#if HMAB_AGILITY
+    D3D12_FEATURE_DATA_ASYNC_COMMANDS ac{};
+    dx.async_impl = SUCCEEDED(dx.dev->CheckFeatureSupport(D3D12_FEATURE_ASYNC_COMMANDS, &ac, sizeof ac)) ? (int)ac.Impl : 0;
+#endif
+    if (dx.debug) {
+        // Keep errors, corruption and warnings in the queue (hmab.exe's filter); checked at the end.
+        Com<ID3D12InfoQueue> iq;
+        HR(dx.dev->QueryInterface(IID_PPV_ARGS(iq.put())));
+        D3D12_MESSAGE_SEVERITY keep[] = {D3D12_MESSAGE_SEVERITY_CORRUPTION, D3D12_MESSAGE_SEVERITY_ERROR,
+                                         D3D12_MESSAGE_SEVERITY_WARNING};
+        D3D12_INFO_QUEUE_FILTER f{};
+        f.AllowList.NumSeverities = 3;
+        f.AllowList.pSeverityList = keep;
+        HR(iq->PushStorageFilter(&f));
+        iq->SetMessageCountLimit(UINT64_MAX);
+    }
+}
+
+// With the debug layer: print every stored message; exit 3 on an error or corruption.
+static void debug_check(Dx& dx) {
+    if (!dx.debug) return;
+    Com<ID3D12InfoQueue> iq;
+    HR(dx.dev->QueryInterface(IID_PPV_ARGS(iq.put())));
+    int errors = 0;
+    for (UINT64 i = 0, n = iq->GetNumStoredMessages(); i < n; ++i) {
+        SIZE_T len = 0;
+        iq->GetMessage(i, nullptr, &len);
+        std::vector<char> b(len);
+        auto* m = (D3D12_MESSAGE*)b.data();
+        iq->GetMessage(i, m, &len);
+        fprintf(stderr, "d3d12copy: debug layer: severity %d: %.*s\n", (int)m->Severity, (int)m->DescriptionByteLength,
+                m->pDescription);
+        errors += m->Severity <= D3D12_MESSAGE_SEVERITY_ERROR;
+    }
+    if (errors) {
+        fprintf(stderr, "d3d12copy: %d debug layer error(s)\n", errors);
+        exit(3);
+    }
+}
+
+// Which D3D12Core.dll serves the device: the Agility copy beside the executable, or Windows' own.
+static const char* runtime_source() {
+    HMODULE core = GetModuleHandleW(L"D3D12Core.dll");
+    if (!core) return "unknown";
+    wchar_t p[MAX_PATH];
+    if (!GetModuleFileNameW(core, p, MAX_PATH)) return "unknown";
+    wchar_t sys[MAX_PATH];
+    UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+    return n && !_wcsnicmp(p, sys, n) ? "windows" : "agility";
 }
 
 static Com<ID3D12Resource>* buffer(ID3D12Device* dev, D3D12_HEAP_TYPE heap, uint64_t size, D3D12_RESOURCE_FLAGS flags,
@@ -144,6 +229,9 @@ struct Queue {
     Com<ID3D12CommandQueue> q;
     Com<ID3D12CommandAllocator> alloc;
     Com<ID3D12GraphicsCommandList> list;
+#if HMAB_AGILITY
+    Com<ID3D12GraphicsCommandList12> list12;  // CopyBufferRegions; only when the Impl is NATIVE
+#endif
     Com<ID3D12Fence> fence;
     HANDLE event = nullptr;
     uint64_t value = 0;
@@ -157,6 +245,9 @@ struct Queue {
         HR(dx.dev->CreateCommandAllocator(t, IID_PPV_ARGS(alloc.put())));
         HR(dx.dev->CreateCommandList(0, t, alloc, nullptr, IID_PPV_ARGS(list.put())));
         HR(list->Close());
+#if HMAB_AGILITY
+        if (dx.async_impl == D3D12_ASYNC_COMMANDS_IMPL_NATIVE) HR(list->QueryInterface(IID_PPV_ARGS(list12.put())));
+#endif
         HR(dx.dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(fence.put())));
         event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (t != D3D12_COMMAND_LIST_TYPE_COPY || dx.copy_timestamps) {
@@ -168,14 +259,20 @@ struct Queue {
         }
     }
     ~Queue() { delete qrb; if (event) CloseHandle(event); }
+    bool stamped = false;  // this list wrote both timestamps (the check lists write none)
     void begin() {
         HR(alloc->Reset());
         HR(list->Reset(alloc, nullptr));
+        stamped = false;
     }
-    void stamp(UINT i) { if (qh) list->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, i); }
+    void stamp(UINT i) {
+        if (!qh) return;
+        list->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, i);
+        stamped = i == 1;
+    }
     // Close, execute, signal. Returns after the signal is queued.
     void submit() {
-        if (qh) list->ResolveQueryData(qh, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, *qrb, 0);
+        if (stamped) list->ResolveQueryData(qh, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, *qrb, 0);
         HR(list->Close());
         ID3D12CommandList* l = list;
         q->ExecuteCommandLists(1, &l);
@@ -228,6 +325,13 @@ static void info(Dx& dx) {
     printf("umd_driver_version=%s\n", umd_version(dx).c_str());
     printf("dedicated_video_memory_mib=%llu\n", (unsigned long long)(dx.desc.DedicatedVideoMemory / kMB));
     printf("copy_queue_timestamps=%s\n", dx.copy_timestamps ? "yes" : "no");
+#if HMAB_AGILITY
+    printf("d3d12_sdk_version=%u\n", (unsigned)D3D12_SDK_VERSION);
+#else
+    printf("d3d12_sdk_version=none\n");
+#endif
+    printf("d3d12_runtime=%s\n", runtime_source());
+    printf("async_commands=%s\n", async_name(dx.async_impl));
     printf("cpu_phase_build=%s\n", hmab_cpu_build());
     printf("source=UPLOAD heap buffer (system RAM); destination=DEFAULT heap buffer (VRAM); state_mb=%zu\n", kState / kMB);
 }
@@ -298,6 +402,13 @@ static void grid(Dx& dx, bool header) {
     std::vector<Particle> state(kState / sizeof(Particle));
     std::vector<Range> spans, blocks;
     std::vector<uint32_t> item_list;
+#if HMAB_AGILITY
+    // CopyBufferRegions' arrays, reserved for the most ranges a grid row can have (every 256 B slot).
+    std::vector<ID3D12Resource*> reg_dst, reg_src;
+    std::vector<UINT64> reg_doff, reg_soff, reg_size;
+    for (auto* v : {&reg_dst, &reg_src}) v->reserve(kState / 256);
+    for (auto* v : {&reg_doff, &reg_soff, &reg_size}) v->reserve(kState / 256);
+#endif
     std::vector<uint8_t> dirty_blocks(kState / kBlock);
 
     for (size_t span : spans_b) for (const char* ftext : fills) {
@@ -324,10 +435,13 @@ static void grid(Dx& dx, bool header) {
             b = e;
         }
 
-        struct Path { const char* name; Queue* q; const std::vector<Range>* ranges; bool gather; };
-        const Path paths[] = {{"copyq-spans", &copyq, &spans, false}, {"direct-spans", &direct, &spans, false},
-                              {"copyq-blocks", &copyq, &blocks, false}, {"gather-spans", &direct, &spans, true}};
+        enum Kind { kCopies, kGather, kRegions };
+        struct Path { const char* name; Queue* q; const std::vector<Range>* ranges; Kind kind; };
+        const Path paths[] = {{"copyq-spans", &copyq, &spans, kCopies}, {"direct-spans", &direct, &spans, kCopies},
+                              {"copyq-blocks", &copyq, &blocks, kCopies}, {"gather-spans", &direct, &spans, kGather},
+                              {"copyq-regions", &copyq, &spans, kRegions}, {"direct-regions", &direct, &spans, kRegions}};
         for (const Path& p : paths) {
+            if (p.kind == kRegions && dx.async_impl != 2) continue;  // NATIVE only (header)
             const std::vector<Range>& rr = *p.ranges;
             size_t bytes = 0;
             for (const Range& r : rr) bytes += r.len;
@@ -346,11 +460,29 @@ static void grid(Dx& dx, bool header) {
                 auto t0 = Clock::now();
                 q.begin();
                 double record = 0;
-                if (!p.gather) {
+                if (p.kind != kGather) {
                     barrier(q.list, *dst, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
                     q.stamp(0);
                     auto tr = Clock::now();
-                    for (const Range& r : rr) q.list->CopyBufferRegion(*dst, r.off, *src, r.off, r.len);
+                    if (p.kind == kCopies) {
+                        for (const Range& r : rr) q.list->CopyBufferRegion(*dst, r.off, *src, r.off, r.len);
+                    } else {
+#if HMAB_AGILITY
+                        // The arrays' storage is reserved outside the timing; filling them is timed, as
+                        // a port would turn its range list into them each frame.
+                        reg_dst.clear(); reg_src.clear(); reg_doff.clear(); reg_soff.clear(); reg_size.clear();
+                        for (const Range& r : rr) {
+                            reg_dst.push_back(*dst);
+                            reg_src.push_back(*src);
+                            reg_doff.push_back(r.off);
+                            reg_soff.push_back(r.off);
+                            reg_size.push_back(r.len);
+                        }
+                        if (!rr.empty())
+                            q.list12->CopyBufferRegions((UINT)rr.size(), reg_dst.data(), reg_doff.data(), reg_src.data(),
+                                                        reg_soff.data(), reg_size.data());
+#endif
+                    }
                     record = ms_since(tr);
                     q.stamp(1);
                     barrier(q.list, *dst, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
@@ -427,5 +559,6 @@ int main(int argc, char** argv) {
     open_device(dx);
     if (mode == "info") info(dx);
     else grid(dx, argc > 2 && !strcmp(argv[2], "--header"));
+    debug_check(dx);
     return 0;
 }
