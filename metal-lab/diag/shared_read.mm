@@ -16,12 +16,17 @@
 //           frame     the CPU rewrites all of it before every command buffer (the gpureads case)
 //   Modes for findings_0712_1930's hypothesis (the cost is lines the CPU wrote, held in its caches):
 //           evict     as once, then the CPU writes an unrelated 64 MB buffer before the first frame
-//           flush     as once, then sys_dcache_flush over the buffer before the first frame
+//           flush     as once, then DC CIVAC (clean and invalidate to the point of coherency) on every
+//                     line of the buffer before the first frame. Not sys_dcache_flush: on arm64 macOS that
+//                     is only `dsb ish; ret` (disassembled, macOS 26.7.3), it maintains no line
 //           gpu-over  as once, then the GPU rewrites the buffer (same values) before the first frame
 //           read      the GPU fills it; the CPU reads all of it before every command buffer
 //           page-touch the GPU fills it; the CPU rewrites one 16-byte word per 16 KiB page (same
 //                     value) before every command buffer
-//           frame-e   as frame, the CPU's writes from a background-QoS thread (efficiency cores)
+//           frame-e   as frame, the CPU's writes from a background-QoS thread. Not the efficiency cores:
+//                     on macOS 26.7.3 such a thread (also via the pthread attribute or PRIO_DARWIN_BG) ran a
+//                     CPU-bound loop as fast as a default one, while `taskpolicy -b` on the process made it
+//                     2.6x slower (findings_0812_1315). So frame-e is a second frame row, not an E-core test
 // setup_ms: the one-off CPU work after the first fill (evict, flush; gpu-over: its command buffer,
 // waited); prep_ms_med: the CPU work before each command buffer (frame, frame-e, read, page-touch);
 // copy_ms: GPU time of one blit of as many CPU-written bytes into a private buffer (separate buffers).
@@ -38,7 +43,6 @@
 // must equal the XOR computed on the CPU (exit 3 otherwise).
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#include <libkern/OSCacheControl.h>
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <sys/mman.h>
@@ -89,7 +93,7 @@ static void cpu_fill(uint32_t* p, uint32_t words) {
     }
 }
 
-// As cpu_fill, from a thread lowered to background QoS: macOS runs it on the efficiency cores.
+// As cpu_fill, from a thread lowered to background QoS (measured on P-core speed, see frame-e above).
 static void cpu_fill_background(uint32_t* p, uint32_t words) {
     std::thread t([=] {
         (void)pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
@@ -126,6 +130,14 @@ static void cpu_evict() {
     for (size_t i = 0; i < n; i += 4096) s += other[i];
     g_sink = g_sink + s;
     free(other);
+}
+
+// DC CIVAC is allowed at EL0 on macOS; reading CTR_EL0 is not (SIGILL), so the stride is fixed. The M1's
+// line is 128 B (hw.cachelinesize); a 64 B stride reaches every line even of a 64 B level.
+static void cpu_clean_invalidate(const void* p, size_t bytes) {
+    const uint8_t* b = (const uint8_t*)p;
+    for (size_t i = 0; i < bytes; i += 64) asm volatile("dc civac, %0" ::"r"(b + i) : "memory");
+    asm volatile("dsb ish" ::: "memory");
 }
 
 using Clock = std::chrono::steady_clock;
@@ -203,24 +215,6 @@ int main(int argc, char** argv) {
         id<MTLComputePipelineState> reads = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"read_words"] error:&err];
         if (!fill || !reads) die("pipeline creation failed");
 
-        // copy_ms: GPU time of one blit of a freshly CPU-written shared buffer of this size into a private
-        // one (what copying to private costs; prices --touch flush against a copy). Separate buffers.
-        double copy_ms = 0;
-        @autoreleasepool {
-            id<MTLBuffer> src = [dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-            id<MTLBuffer> dst = [dev newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
-            if (!src || !dst) die("copy buffers allocation failed");
-            cpu_fill((uint32_t*)src.contents, words);
-            id<MTLCommandBuffer> cb = [queue commandBuffer];
-            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-            [blit copyFromBuffer:src sourceOffset:0 toBuffer:dst destinationOffset:0 size:bytes];
-            [blit endEncoding];
-            [cb commit];
-            [cb waitUntilCompleted];
-            if (cb.status != MTLCommandBufferStatusCompleted) die("copy failed");
-            copy_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
-        }
-
         id<MTLBuffer> buf = nil;
         id<MTLHeap> heap = nil;
         void* host = nullptr;
@@ -270,7 +264,7 @@ int main(int argc, char** argv) {
         {
             auto t = Clock::now();
             if (touch == kEvict) cpu_evict();
-            else if (touch == kFlush) sys_dcache_flush(host_words, bytes);
+            else if (touch == kFlush) cpu_clean_invalidate(host_words, bytes);
             else if (touch == kGpuOver) gpu_fill();
             setup_ms = ms_since(t);
         }
@@ -324,6 +318,24 @@ int main(int argc, char** argv) {
                 multi.push_back(tn);
                 per_pass.push_back((tn - t1) / passes);
             }
+        }
+        // copy_ms: GPU time of one blit of a freshly CPU-written shared buffer of this size into a private
+        // one (what copying to private costs; prices --touch flush against a copy). Separate buffers, measured
+        // after the timed frames: its CPU writes would otherwise share the CPU's caches with the measured buffer.
+        double copy_ms = 0;
+        @autoreleasepool {
+            id<MTLBuffer> src = [dev newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+            id<MTLBuffer> dst = [dev newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+            if (!src || !dst) die("copy buffers allocation failed");
+            cpu_fill((uint32_t*)src.contents, words);
+            id<MTLCommandBuffer> cb = [queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            [blit copyFromBuffer:src sourceOffset:0 toBuffer:dst destinationOffset:0 size:bytes];
+            [blit endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            if (cb.status != MTLCommandBufferStatusCompleted) die("copy failed");
+            copy_ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
         }
         double pass_ms = median(per_pass);
         if (header) printf("alloc,touch,pattern,size_mb,passes,frames,first_ms_med,multi_ms_med,pass_ms_med,pass_gbps,setup_ms,prep_ms_med,copy_ms,xor\n");
