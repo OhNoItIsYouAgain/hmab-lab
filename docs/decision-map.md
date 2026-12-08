@@ -102,7 +102,7 @@ Same machine and the same CPU code, so a row differs only in the GPU API. `make 
 
 ## On unified memory (M1)
 
-- **Keep one shared buffer**, unless the GPU reads CPU-written data about 4-8 times or more per frame. Then a private copy pays off ([summary, section 3](summary.md#3-read-data-in-place-or-copy-it-first)). That holds for data the CPU wrote recently and in amounts that fit its caches (up to ~4-16 MB). Data the GPU produced, or the CPU wrote long ago, reads from a shared buffer as fast as from a private one, and a heap or no-copy buffer gains nothing ([findings_0712_1930](work/findings_0712_1930.md)).
+- **Keep one shared buffer**, unless the GPU reads CPU-written data about 4-8 times or more per frame. Then a private copy pays off ([summary, section 3](summary.md#3-read-data-in-place-or-copy-it-first)). That holds for data the CPU touched just before the GPU reads it, written or only read, up to ~16 MB: the GPU then pays for lines still held in the CPU's caches, by 1.1-1.5x after writes and up to ~2x after reads. Data the GPU produced, or the CPU touched only long ago, reads from a shared buffer as fast as from a private one. A heap or no-copy buffer gains nothing, and cache maintenance from the CPU (`DC CIVAC`) does not remove the cost ([findings_0712_1930](work/findings_0712_1930.md), [findings_0812_1315](work/findings_0812_1315.md)).
 - **With rounds in flight the M1 has to stage its writes too.** Shared and private copies then run within 5% of each other in 81 of 90 rows. What unified memory still saves is the trip over PCIe.
 - **The M1's thread wakes about 0.4-0.5 ms late after a blocking wait.** Spinning helps it far more than it helps the PC.
 
